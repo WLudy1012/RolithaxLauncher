@@ -5,7 +5,7 @@
     <Grid x:Name="Root" RowDefinitions="Auto,*">
         <Border x:Name="SolidWindowBackground" Grid.RowSpan="2" Visibility="Collapsed"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
-        <TitleBar x:Name="AppTitleBar" Title="Rolithax" Subtitle="远端管理">
+        <TitleBar x:Name="AppTitleBar" Title="Rolithax Console">
             <TitleBar.IconSource>
                 <BitmapIconSource UriSource="ms-appx:///Assets/Rolithax.png" ShowAsMonochrome="False" />
             </TitleBar.IconSource>
@@ -14,11 +14,11 @@
                               AutomationProperties.Name="正在处理请求" />
             </TitleBar.RightHeader>
         </TitleBar>
-        <NavigationView x:Name="Navigation" Grid.Row="1" PaneDisplayMode="Auto"
+        <NavigationView x:Name="Navigation" Grid.Row="1" PaneDisplayMode="LeftCompact"
                         IsBackButtonVisible="Collapsed" AlwaysShowHeader="False" IsSettingsVisible="False"
                         IsPaneToggleButtonVisible="False" IsTitleBarAutoPaddingEnabled="False"
                         AutomationProperties.Name="远端管理"
-                        ExpandedModeThresholdWidth="1000" CompactModeThresholdWidth="560"
+                        IsPaneOpen="False"
                         CompactPaneLength="56" OpenPaneLength="220">
             <NavigationView.Resources>
                 <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />

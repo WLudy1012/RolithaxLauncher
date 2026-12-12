@@ -38,6 +38,7 @@ public sealed partial class MainWindow
         public List<Action<ConsolePanelSnapshot>> Bindings { get; } = [];
         public long? PackageRevision { get; set; }
         public TextBlock? Status { get; set; }
+        public Action? RefreshDock { get; set; }
 
         public void Refresh()
         {
@@ -54,16 +55,25 @@ public sealed partial class MainWindow
     private static readonly Regex CommandParameter = new(@"\{([a-z][a-z0-9-]{0,63})\}", RegexOptions.CultureInvariant);
     private ConsolePluginView? consolePluginView;
 
-    private ScrollViewer ConsolePluginPanel(ConsoleRun run)
+    private Grid ConsolePluginPanel(ConsoleRun run)
     {
         var view = new ConsolePluginView(run);
         consolePluginView = view;
+        var panel = new Grid { ColumnSpacing = 12 };
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        panel.ColumnDefinitions.Add(new ColumnDefinition());
+        if (run.Epoch != 0) panel.Children.Add(SchemaDock(run, view));
+        var scroll = new ScrollViewer { Content = view.Body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var surface = Card(scroll);
+        Grid.SetColumn(surface, 1);
+        panel.Children.Add(surface);
         BuildConsolePluginView(run, view);
-        return new ScrollViewer { Content = view.Body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        return panel;
     }
 
     private void BuildConsolePluginView(ConsoleRun run, ConsolePluginView view)
     {
+        view.RefreshDock?.Invoke();
         view.Body.Children.Clear();
         view.Bindings.Clear();
         view.Status = null;
@@ -75,25 +85,14 @@ public sealed partial class MainWindow
         }
 
         var status = view.Status = Secondary(ConsoleConnectionStatus(run));
-        var management = new MenuFlyout();
-        var installed = new MenuFlyoutItem { Text = "选择已安装插件", Icon = new SymbolIcon(Symbol.Library) };
-        installed.Click += async (_, _) => await RunAsync(() => SelectInstalledSchemaAsync(run));
-        management.Items.Add(installed);
-        var restore = new MenuFlyoutItem { Text = "恢复内置 Schema", IsEnabled = run.ImportedPanel };
-        restore.Click += async (_, _) => await RunAsync(() => RestoreConsolePanelAsync(run));
-        management.Items.Add(restore);
-        var manage = new DropDownButton
-        {
-            Content = run.Panel?.Title ?? "Rolithax Schema", Flyout = management, MinWidth = 180, MaxWidth = 350,
-        };
-        AutomationProperties.SetName(manage, "选择或管理 Schema 插件");
+        var title = Text(run.Panel?.Title ?? "Rolithax Schema", "SubtitleTextBlockStyle");
         var source = (run.ImportedPanel, run.AllowedPanelGrants.Count) switch
         {
             (false, _) => "内置 Schema",
             (true, 0) => "当前插件 · 只读",
             _ => $"当前插件 · 已授权 {run.AllowedPanelGrants.Count} 项操作",
         };
-        view.Body.Children.Add(AdaptivePair(CompactStack(manage, Secondary(source)),
+        view.Body.Children.Add(AdaptivePair(CompactStack(title, Secondary(source)),
             (FrameworkElement)Actions(Button("插件中心", () => Navigate("schema")), status), 560));
         view.Body.Children.Add(SchemaDivider());
         if (run.Panel is not { } snapshot)
@@ -414,24 +413,9 @@ public sealed partial class MainWindow
             view.Refresh();
     }
 
-    private async Task SelectInstalledSchemaAsync(ConsoleRun run)
+    private async Task EnableInstalledSchemaAsync(ConsoleRun run, SchemaInstallation installation)
     {
         if (!IsCurrentConsole(run)) return;
-        var options = schemaLibrary.Installed().OrderBy(item => item.Metadata.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        if (options.Length == 0)
-        {
-            if (await ConfirmAsync("没有已安装插件", Secondary("请先在插件中心安装或导入插件。"), "打开插件中心"))
-                Navigate("schema");
-            return;
-        }
-        var picker = new ComboBox { Header = "Schema 插件", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var item in options)
-            picker.Items.Add(new ComboBoxItem { Tag = item, Content = $"{item.Metadata.Name} · {item.Metadata.Version}" });
-        picker.SelectedIndex = Math.Max(0, Array.FindIndex(options, option => option.Metadata.Id == run.SchemaPackage?.Metadata.Id));
-        if (!await ConfirmAsync("选择 Schema 插件",
-            Stack(Secondary($"仅切换 {run.Node.Connection.Name} 的当前实例。"), picker), "配置权限") ||
-            !IsCurrentConsole(run) || picker.SelectedItem is not ComboBoxItem { Tag: SchemaInstallation installation }) return;
-
         var package = await Task.Run(() => schemaLibrary.Load(installation));
         var checks = await CheckSchemaAsync(run, package, offerCommands: true);
         if (!IsCurrentConsole(run) || !await ConfirmSchemaChecksAsync(checks) || !IsCurrentConsole(run)) return;
