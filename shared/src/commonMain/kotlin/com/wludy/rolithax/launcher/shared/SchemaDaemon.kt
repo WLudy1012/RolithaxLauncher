@@ -33,6 +33,6 @@ suspend fun DaemonClient.schemaPreflight(
 suspend fun DaemonClient.schemaTasks(id: Long): JsonElement? = get("$SchemaRoute/instances/$id/tasks")
 
 suspend fun DaemonClient.schemaRunTask(id: Long, taskId: String): JsonElement? {
-    require(Regex("[a-zA-Z0-9_-]{1,64}").matches(taskId))
+    require(Regex("[a-z][a-z0-9.-]{0,63}").matches(taskId))
     return post("$SchemaRoute/instances/$id/tasks/$taskId/run", "{}")
 }
