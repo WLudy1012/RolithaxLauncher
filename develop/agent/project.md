@@ -50,7 +50,8 @@ Rolithax Launcher 是面向 MSLX Daemon 的多平台客户端。Android 支持�
 - 资源中心：Modrinth 资源、MSLAPI 服务端核心、Room 缓存、依赖/冲突检查和目标端安装。
 - 服务端文件管理、插件/模组管理、`server.properties` 编辑、备份与加密迁移。
 - 稳定版和 Beta 更新渠道、应用内下载校验（下载域名白名单与 SHA-256）、更新检查元数据 GitHub → CNB 回退、运行日志、崩溃报告与首次使用导览。
-- 暗色主题、自定义外观、MSLAPI 署名与第三方许可展示。
+- Android 外观页提供九组预设配色，每组均有浅色和深色色板。保存和迁移时使用原有种子色值，Android 12 及以上还可跟随系统壁纸取色。
+- MSLAPI 署名与第三方许可展示。
 
 ## 目录结构
 

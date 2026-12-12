@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.wludy.rolithax.launcher.RolithaxApplication
 import com.wludy.rolithax.launcher.data.localengine.EngineKind
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
+import com.wludy.rolithax.launcher.data.localengine.LocalEulaRequired
 import com.wludy.rolithax.launcher.data.localengine.LocalServerRuntime
 import com.wludy.rolithax.launcher.shared.console.ConsolePluginSource
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -167,17 +168,17 @@ class LocalConsoleViewModel(
         }
     }
 
-    private fun doStart() {
+    private fun doStart(agreeEula: Boolean = false) {
         _state.update { it.copy(busy = true, status = 1, statusText = "启动中") }
         viewModelScope.launch {
-            manager.start(dirName)
+            manager.start(dirName, agreeEula)
                 .onSuccess {
                     _state.update { it.copy(busy = false) }
                     _events.tryEmit(ConsoleEvent.Toast("启动成功"))
                 }
                 .onFailure { e ->
                     _state.update { it.copy(busy = false, status = 0, statusText = "未启动") }
-                    _events.tryEmit(ConsoleEvent.Toast("启动失败：${e.message ?: "详见日志"}"))
+                    _events.tryEmit(if (e is LocalEulaRequired) ConsoleEvent.EulaRequired else ConsoleEvent.Toast("启动失败：${e.message ?: "详见日志"}"))
                 }
         }
     }
@@ -210,8 +211,7 @@ class LocalConsoleViewModel(
     }
 
     override fun agreeEulaAndStart() {
-        // 本机实例创建/启动流程已自动同意 EULA（见 ServerFiles.complete），直接启动
-        doStart()
+        doStart(agreeEula = true)
     }
 
     override fun clearLogs() {

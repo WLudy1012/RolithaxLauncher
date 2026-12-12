@@ -1,6 +1,7 @@
 package com.wludy.rolithax.launcher.data.localengine
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
@@ -78,6 +79,7 @@ object LocalDownloader {
                                 val buf = ByteArray(64 * 1024)
                                 var done = 0L
                                 while (true) {
+                                    ensureActive()
                                     val read = input.read(buf)
                                     if (read < 0) break
                                     if (read == 0) continue

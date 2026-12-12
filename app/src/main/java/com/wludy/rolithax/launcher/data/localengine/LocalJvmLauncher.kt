@@ -82,7 +82,6 @@ class LocalJvmLauncher(
         }
 
         workDir.mkdirs()
-        writeEula()
 
         val resolved = ServerEntrypoint.resolve(serverJar, File(workDir, ".rolithax-runtime")) { emit(it) }
             .getOrElse { e ->
@@ -125,7 +124,11 @@ class LocalJvmLauncher(
         }
         if (rc != 0) {
             restoreStdioAndClose()
-            emit("JVM 创建失败（rc=$rc），详见 App 日志")
+            if (rc == -20) {
+                emit("${runtime.label} 的原生库与设备内存页大小不兼容。若系统应用信息中提供「以页面大小兼容模式运行」，可开启后重新启动应用。")
+            } else {
+                emit("JVM 创建失败（rc=$rc），详见 App 日志")
+            }
             return false
         }
 
@@ -205,19 +208,6 @@ class LocalJvmLauncher(
             add("-DPaper.IgnoreJavaVersion=true")
             addAll(extraArgs)
         }
-    }
-
-    /** 首次启动写 eula.txt（Minecraft 服务端要求显式同意）。 */
-    private fun writeEula() {
-        val eula = File(workDir, "eula.txt")
-        if (eula.exists()) return
-        runCatching {
-            eula.writeText(
-                "#By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\n" +
-                    "#Rolithax Launcher auto agreed\n" +
-                    "eula=true\n",
-            )
-        }.onFailure { AppLogger.w("LocalEngine", "写入 eula.txt 失败", it) }
     }
 
     /** fd 1/2 已指向管道，这里持续读取转发到 [logs]，避免缓冲区写满阻塞服务端。 */

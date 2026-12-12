@@ -182,7 +182,7 @@ fun CreateInstanceScreen(
                 )
 
                 state.creating -> CreatingContent(
-                    serverId = state.createdServerId,
+                    instanceName = state.name,
                     progress = state.creationProgress,
                     logs = state.creationLogs,
                     onCancel = { showCancelDialog = true },
@@ -236,12 +236,16 @@ fun CreateInstanceScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("确定取消当前实例创建任务吗？")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(cleanupFiles, role = Role.Checkbox) { cleanupFiles = it }
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         androidx.compose.material3.Checkbox(
                             checked = cleanupFiles,
-                            onCheckedChange = { cleanupFiles = it },
+                            onCheckedChange = null,
                         )
-                        Text("同时清理已经部署的文件")
+                        Text("同时清理已经部署的文件", Modifier.padding(start = 12.dp))
                     }
                 }
             },
@@ -1185,7 +1189,7 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun CreatingContent(
-    serverId: String,
+    instanceName: String,
     progress: Double,
     logs: List<CreationLog>,
     onCancel: () -> Unit,
@@ -1198,7 +1202,7 @@ private fun CreatingContent(
         label = "creationProgress",
     )
     Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("正在创建实例 ($serverId)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("正在创建 $instanceName", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(16.dp))
         LinearProgressIndicator(progress = { animatedProgress }, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))

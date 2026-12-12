@@ -87,7 +87,7 @@ object ServerFiles {
      * 补全实例目录：[dir] 为核心所在实例目录，[meta] 为实例参数。
      * 已存在的文件一律不覆盖（保护用户改动），只补缺失项。
      */
-    fun complete(dir: File, meta: LocalInstanceMeta): Result<LocalInstanceMeta> = runCatching {
+    fun complete(dir: File, meta: LocalInstanceMeta, agreeEula: Boolean = false): Result<LocalInstanceMeta> = runCatching {
         dir.mkdirs()
         val now = LocalStorage.nowIso()
         val written = mutableListOf<String>()
@@ -106,7 +106,7 @@ object ServerFiles {
             eula.writeText(
                 "#By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\n" +
                     "#$now\n" +
-                    "eula=true\n",
+                    "eula=$agreeEula\n",
             )
             written += EULA_NAME
         }

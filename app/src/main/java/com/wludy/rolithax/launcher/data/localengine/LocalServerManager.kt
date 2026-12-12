@@ -8,6 +8,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import java.io.File
+import java.util.Properties
+
+internal class LocalEulaRequired : IllegalStateException("请在实例控制台确认 Minecraft EULA 后再启动")
 
 /**
  * 本机开服协调器（挂在 [com.wludy.rolithax.launcher.data.AppContainer] 上，进程级唯一）。
@@ -52,7 +55,7 @@ class LocalServerManager(
      * 增强模式下会直接以该路径为工作目录跑，不再复制到 `/data/local/tmp`。
      * 失败原因以 [Result.failure] 返回，消息可直接展示给用户。
      */
-    suspend fun start(dirName: String): Result<Unit> {
+    suspend fun start(dirName: String, agreeEula: Boolean = false): Result<Unit> {
         if (running.value || LocalServerRuntime.isStarting()) {
             return Result.failure(IllegalStateException("已有本机服务端在运行，请先停止后再启动"))
         }
@@ -100,6 +103,16 @@ class LocalServerManager(
         }
         // 启动前补全实例文件（幂等、不覆盖用户改动），拿最新的展示名/内存等
         val completed = ServerFiles.complete(serverDir, meta).getOrElse { meta }
+        val eula = File(serverDir, ServerFiles.EULA_NAME)
+        runCatching {
+            val terms = Properties()
+            if (eula.exists()) eula.inputStream().use(terms::load)
+            if (!terms.getProperty("eula").toBoolean()) {
+                if (!agreeEula) throw LocalEulaRequired()
+                terms.setProperty("eula", "true")
+                eula.outputStream().use { terms.store(it, null) }
+            }
+        }.getOrElse { return Result.failure(it) }
         // 跟随全局的实例：启时以「本机运行时与开服设置」的全局默认现算（改全局参数不用逐个改实例）
         val effective = if (completed.inheritGlobal) {
             completed.copy(
