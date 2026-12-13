@@ -22,6 +22,8 @@
 16. **1.8.1 正式版发布**：按 release 分支流程实测全链路通过——推送 `release-1.8.1` 后自动完成版本校验、构建验证、PR 合并 `main`、创建 tag `v1.8.1`、构建并发布签名资产（完整版与精简版 APK 及三个 JRE 运行时归档）、同步 `main` 与 tag 到 CNB，流程细节见 `delivery.md`。
 17. **Windows 工作区重做**：参考 MSLX Desktop 和 WebPanel 的页面层级，以 Compose 独立实现侧栏、节点概览、实例卡片和实例工作区；实例计数在列表尚未成功加载时显示未知，断开非当前节点不会中断活动会话。桌面回归、150% 缩放渲染、Windows 打包和程序启动检查已通过，包含完整窗口中命令输入区的可见性检查；与真实 Daemon 的端到端交互仍待验收。
 18. **分平台界面与多节点管理**：Android 使用 Material 3 底部导航和导航轨，将连接管理独立成页。实例列表保留各节点加载错误，批量停止按确认范围执行。Windows 交付切换到 .NET 10 WinUI 3，通过 C ABI 复用 Kotlin/Native Daemon 核心。HarmonyOS NEXT 增加安全连接存储、SignalR 控制台和分片文件传输。
+19. **CNB 镜像下载返修**：CNB 元数据回退此前从未真正可用——响应读取用了 okio 的定长 `readUtf8(4MB)`，正文不足上限时必然抛 `EOFException`；改为预取上限 +1 后读尽，并优先使用 CNB `/-/releases/tags/<tag>` 的 JSON（约 10KB），标签页 `__NEXT_DATA__` 仅作兜底；5xx/429 改为失败关闭，页面请求上限按请求次数计。同时修正镜像摘要配对：CNB 与 GitHub 同名 APK 字节不同，GitHub 元数据路径会补查 CNB 摘要，下载候选按「URL + 自身 SHA-256」成对；重定向改为逐跳白名单校验；下载支持取消与不确定进度；强制更新不再因取消系统安装器而消失。
+20. **CNB 工作流对齐**：CNB tag 流水线只由 `v*` 触发，Beta 发布为预发布且不占用 latest，正式版只有当前 tag 为最高正式 tag 时才设置 latest（重建旧 tag 不回退 latest）；附件按 `SHA256SUMS.txt` 动态收集并在上传后逐个 HEAD 校验。插件 CNB 发布固定检出 MSLX v1.7.3、补齐 Worker 压缩包与 ZIP 根目录 README，main 校验补前端类型检查/构建与 Worker 编译；GitHub 发布不再跳过 Beta 的 CNB 同步。
 
 ## 当前实现依据
 
@@ -45,7 +47,7 @@
 - 毛玻璃实时模糊在不同 GPU 上的帧率与发热，以及 API 31 及以下设备的降级外观。
 - 不同设备上的进程内 JVM、Java 运行时、Shizuku、多实例和服务端核心兼容性。
 - GitHub Actions、CNB 镜像同步、Release 资产下载和 Issue 自动评审的远端端到端结果。
-- 更新元数据 CNB 回退的真实网络路径：GitHub 不可达时的回退触发、弱网下标签页解析、CNB 页面结构变化时的失败关闭行为（本地测试只覆盖解析与回退逻辑）。
+- 更新元数据 CNB 回退的真实网络路径：GitHub 不可达时的回退触发、弱网下 JSON/标签页解析、CNB 页面结构变化时的失败关闭行为（本地测试覆盖解析、摘要配对与回退逻辑，真实断网/弱网仍需真机复测）。
 - 跨设备加密备份恢复、旧版本迁移、异常中断后的临时文件清理。
 - MSLAPI、Modrinth 和插件服务端返回数据的真实兼容性；本地编译不能替代接口实测。
 - 三种第三方面板的真实部署连接、实例管理与控制台，及使用官方 Key 的 CurseForge 搜索和本机安装。 [第三方面板](remote-panels.md) [资源中心](resource-center.md)

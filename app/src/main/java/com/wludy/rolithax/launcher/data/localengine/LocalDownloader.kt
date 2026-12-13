@@ -40,6 +40,7 @@ object LocalDownloader {
         allowedHosts: Set<String>? = null,
         maxBytes: Long? = null,
         followRedirects: Boolean = true,
+        totalBytesHint: Long = 0,
     ): File = withContext(Dispatchers.IO) {
         require(maxBytes == null || maxBytes > 0) { "下载大小限制无效" }
         val expected = expectedHash.trim().lowercase()
@@ -70,7 +71,9 @@ object LocalDownloader {
                             throw IllegalStateException(if (retryable) "HTTP ${response.code}（可重试）" else "HTTP ${response.code}")
                         }
                         val body = response.body ?: throw IllegalStateException("响应为空")
-                        val total = body.contentLength()
+                        // CNB raw 等源可能以 chunked 返回（没有 Content-Length），用调用方给的提示值支撑进度与完整性检查
+                        val declared = body.contentLength()
+                        val total = if (declared > 0) declared else totalBytesHint
                         if (maxBytes != null && total > maxBytes) throw IllegalStateException("下载文件超过大小限制")
                         val digest = MessageDigest.getInstance(algorithm)
                         target.parentFile?.mkdirs()
@@ -90,7 +93,9 @@ object LocalDownloader {
                                     done = nextDone
                                     if (total > 0) onProgress(done.toFloat() / total)
                                 }
-                                if (total >= 0 && done != total) throw IllegalStateException("下载内容不完整：期望 $total 字节，实际 $done 字节")
+                                if (total > 0 && done != total) {
+                                    throw IllegalStateException("下载内容不完整：期望 $total 字节，实际 $done 字节")
+                                }
                             }
                         }
                         val actual = digest.digest().joinToString("") { "%02x".format(it) }
@@ -114,10 +119,34 @@ object LocalDownloader {
         throw lastError ?: IllegalStateException("下载失败")
     }
 
-    private fun executeAllowed(initialUrl: HttpUrl, allowedHosts: Set<String>): Response {
+    /**
+     * 探测远端文件长度（HEAD），供没有 Content-Length 的下载源（如 CNB raw 的 chunked 响应）
+     * 推进进度与校验完整性。探测失败或长度无效返回 0。
+     */
+    suspend fun contentLength(url: String, allowedHosts: Set<String>? = null): Long =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val requestUrl = Request.Builder().url(url).head().build().url
+                if (allowedHosts != null) requireAllowedUrl(requestUrl, allowedHosts)
+                // 用 HEAD 探测，不能复用 GET 路径，否则会为了读长度把整个归档下载一遍
+                val response = if (allowedHosts != null) {
+                    executeAllowed(requestUrl, allowedHosts, head = true)
+                } else {
+                    client.newCall(Request.Builder().url(requestUrl).head().build()).execute()
+                }
+                response.use {
+                    if (!it.isSuccessful) return@use 0L
+                    it.header("Content-Length")?.toLongOrNull()?.takeIf { length -> length > 0 } ?: 0L
+                }
+            }.getOrDefault(0L)
+        }
+
+    private fun executeAllowed(initialUrl: HttpUrl, allowedHosts: Set<String>, head: Boolean = false): Response {
         var url = initialUrl
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
-            val response = redirectSafeClient.newCall(Request.Builder().url(url).build()).execute()
+            val builder = Request.Builder().url(url)
+            if (head) builder.head()
+            val response = redirectSafeClient.newCall(builder.build()).execute()
             if (response.code !in REDIRECT_CODES) return response
             val target = response.header("Location")?.let(response.request.url::resolve)
             response.close()

@@ -61,8 +61,10 @@ fun UpdateHost(
             update = update,
             downloading = state.downloading,
             downloadProgress = state.downloadProgress,
+            progressIndeterminate = state.progressIndeterminate,
             onInstall = { viewModel.downloadAndInstall() },
             onInstallLite = { viewModel.downloadAndInstall(lite = true) },
+            onCancelDownload = { viewModel.cancelDownload() },
             onSkip = { viewModel.skip() },
         )
     }
@@ -75,8 +77,10 @@ private fun UpdateDialog(
     update: AppUpdateInfo,
     downloading: Boolean,
     downloadProgress: Float,
+    progressIndeterminate: Boolean,
     onInstall: () -> Unit,
     onInstallLite: () -> Unit,
+    onCancelDownload: () -> Unit,
     onSkip: () -> Unit,
 ) {
     AlertDialog(
@@ -128,7 +132,7 @@ private fun UpdateDialog(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = update.notes.ifBlank { "暂无说明" },
+                        text = formatReleaseNotes(update.notes).ifBlank { "暂无说明" },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (update.apkSize > 0) {
@@ -178,22 +182,29 @@ private fun UpdateDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            text = "${(fraction * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            textAlign = TextAlign.End,
-                            // 固定最小宽度：百分比位数变化时进度条长度不跳动
-                            modifier = Modifier.widthIn(min = 44.dp),
-                        )
+                        if (!progressIndeterminate) {
+                            Text(
+                                text = "${(fraction * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                textAlign = TextAlign.End,
+                                // 固定最小宽度：百分比位数变化时进度条长度不跳动
+                                modifier = Modifier.widthIn(min = 44.dp),
+                            )
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (progressIndeterminate) {
+                        // 服务端未返回 Content-Length 时显示不确定进度，避免长时间停在 0%
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         },
@@ -231,7 +242,14 @@ private fun UpdateDialog(
             }
         },
         dismissButton = {
-            if (!update.forceUpdate && !downloading) {
+            if (downloading) {
+                TextButton(
+                    onClick = onCancelDownload,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("取消下载", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (!update.forceUpdate) {
                 TextButton(
                     onClick = onSkip,
                     modifier = Modifier.heightIn(min = 48.dp),
@@ -241,6 +259,39 @@ private fun UpdateDialog(
             }
         },
     )
+}
+
+/**
+ * 把 Release 原始 Markdown 精简成适合弹窗阅读的纯文本：
+ * 去掉标题/引用/加粗/行内代码标记与表格行、分隔线和链接语法，折叠多余空行。
+ * 只做展示兜底，不修改 [com.wludy.rolithax.launcher.data.AppUpdateInfo.notes] 原始内容。
+ */
+internal fun formatReleaseNotes(markdown: String): String {
+    if (markdown.isBlank()) return ""
+    val out = StringBuilder()
+    var lastBlank = true
+    for (rawLine in markdown.lineSequence()) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) {
+            if (!lastBlank && out.isNotEmpty()) out.appendLine()
+            lastBlank = true
+            continue
+        }
+        // 表格行、分隔线、HTML 注释不进入弹窗
+        if (line.startsWith("|") || line.startsWith("---") || line.startsWith("<!--")) continue
+        val text = line
+            .replace(Regex("^#{1,6}\\s*"), "")
+            .replace(Regex("^>\\s*"), "")
+            .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+            .replace("**", "")
+            .replace("`", "")
+            .trim()
+        if (text.isEmpty()) continue
+        out.appendLine(text)
+        lastBlank = false
+    }
+    return out.toString().trim()
 }
 
 /** 强制更新标记：与“可跳过”形成一眼可辨的区别。 */

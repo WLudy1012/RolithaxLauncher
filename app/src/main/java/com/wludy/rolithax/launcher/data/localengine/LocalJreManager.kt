@@ -37,7 +37,12 @@ object LocalJreManager {
         "https://cnb.cool/WLudy/RolithaxLauncher/-/git/raw/main/runtimes/android"
     private const val GITHUB_JRE_BASE =
         "https://raw.githubusercontent.com/WLudy1012/RolithaxLauncher/main/runtimes/android"
-    private val jreHosts = setOf("cnb.cool", "raw.githubusercontent.com")
+
+    /**
+     * 运行时归档允许的下载域名。CNB raw 当前是 200 直出，但如果以后改为 302 到
+     * `asset.cnb.cool`（CNB Release 资产就是这样），逐跳白名单仍要能放行。
+     */
+    private val jreHosts = setOf("cnb.cool", "asset.cnb.cool", "raw.githubusercontent.com")
 
     /**
      * pack200 解包器（Java 8 类库还原用）。随 APK 的 jniLibs 分发（见 app/src/main/jniLibs），
@@ -359,7 +364,20 @@ object LocalJreManager {
         runtime: JavaRuntime = DEFAULT_RUNTIME,
         abi: String = currentAbi(),
         onProgress: (Float) -> Unit = {},
-    ): Result<File> = runCatching {
+    ): Result<File> = try {
+        Result.success(installOrThrow(context, runtime, abi, onProgress))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private suspend fun installOrThrow(
+        context: Context,
+        runtime: JavaRuntime,
+        abi: String,
+        onProgress: (Float) -> Unit,
+    ): File {
         installBlockReason(runtime, abi)?.let { throw IllegalStateException(it) }
         val spec = runtime.spec(abi)
             ?: throw IllegalStateException("${runtime.label} 暂无当前设备 ABI（$abi）的 Android 运行时")
@@ -394,7 +412,7 @@ object LocalJreManager {
             }
         }
         AppLogger.i("LocalJre", "${runtime.label} 安装完成：${jreHome(context, runtime)}")
-        jreHome(context, runtime)
+        return jreHome(context, runtime)
     }
 
     private suspend fun installArchive(
@@ -405,6 +423,10 @@ object LocalJreManager {
         onProgress: (Float) -> Unit,
     ) {
         val tmp = File(context.cacheDir, archive.assetName)
+        // CNB raw 用 chunked 传输、没有 Content-Length；先探测长度，保证进度条和完整性检查可用
+        val sizeHint = archive.sources.firstNotNullOfOrNull { source ->
+            LocalDownloader.contentLength(source, jreHosts).takeIf { it > 0 }
+        } ?: 0L
         var lastError: Throwable? = null
         var done = false
         for (url in archive.sources) {
@@ -417,7 +439,9 @@ object LocalJreManager {
                     "SHA-256",
                     onProgress = { onProgress(it * 0.5f) },
                     allowedHosts = jreHosts,
-                    followRedirects = false,
+                    // 逐跳校验白名单，而不是禁用重定向：CNB 以后改成 302 时仍能安全跟随
+                    followRedirects = true,
+                    totalBytesHint = sizeHint,
                 )
                 onProgress(0.5f)
                 extractAndVerify({ FileInputStream(tmp) }, tmp.length(), archive, home, runtime) { p ->
@@ -436,10 +460,22 @@ object LocalJreManager {
         }
         tmp.delete()
         if (!done) {
-            throw IllegalStateException(
-                "无法从 Rolithax 仓库下载 ${runtime.label}（${lastError?.message ?: "未知错误"}）。请检查网络后重试。",
-                lastError,
-            )
+            throw IllegalStateException(describeDownloadFailure(runtime, lastError), lastError)
+        }
+    }
+
+    /** 按失败类型给出可行动的提示：404/摘要不符/网络问题需要用户做不同的事。 */
+    private fun describeDownloadFailure(runtime: JavaRuntime, error: Throwable?): String {
+        val detail = error?.message.orEmpty()
+        return when {
+            detail.contains("HTTP 404") ->
+                "服务器上缺少 ${runtime.label} 的运行时文件（HTTP 404），请确认应用版本后重试或反馈"
+            detail.contains("SHA-256", ignoreCase = true) ->
+                "下载的 ${runtime.label} 运行时校验失败（内容与预期不一致），已中止；请稍后重试或更换网络"
+            detail.contains("不完整") ->
+                "下载的 ${runtime.label} 运行时文件不完整，请检查网络后重试"
+            else ->
+                "无法从 Rolithax 仓库下载 ${runtime.label}${detail.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""}，请检查网络后重试"
         }
     }
 

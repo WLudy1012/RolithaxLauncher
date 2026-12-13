@@ -198,13 +198,22 @@ internal fun SchemaCenterScreen(onBack: () -> Unit) {
 @Composable
 internal fun schemaLibrary() = (LocalContext.current.applicationContext as RolithaxApplication).container.schemaLibrary
 
+// lint 的 K2 UAST 会误报 produceState 没有赋值（实际在 lambda 内赋值），此处定点抑制
+@Suppress("ProduceStateDoesNotAssignValue")
 @Composable
 private fun rememberIcon(library: SchemaLibrary, catalog: SchemaRepositoryCatalog, asset: SchemaAsset?): File? {
     val file by produceState<File?>(null, catalog.url, asset) {
-        value = null
-        if (asset != null) value = try { library.icon(catalog, asset) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
+        value = if (asset == null) {
+            null
+        } else {
+            try {
+                library.icon(catalog, asset)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
     return file
 }

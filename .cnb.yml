@@ -1,7 +1,13 @@
-# CNB（cnb.cool）云构建配置：main push 构建 debug APK；v* tag 推送时构建签名 release APK 并发布 CNB Release。
-# tag 流水线从密钥仓库 WLudy/Rolithax-secrets 的 keystore.yml 导入签名密钥
-# （KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_PASSWORD），未导入时安全失败，不发布未签名包。
-# 密钥仓库须为私有，且 keystore.yml 的 allow_slugs 需包含 WLudy/RolithaxLauncher。
+# CNB（cnb.cool）云构建：main push 构建校验；v* tag 构建并发布 CNB Release（APK + JRE + 校验文件）。
+# 本仓库为 GitHub WLudy1012/RolithaxLauncher 的 CNB 直推镜像。
+#
+# 发布约束（与 GitHub 对齐，避免两套渠道互相覆盖）：
+# - v* tag 才进入发布流水线；非版本 tag 不会走到发布步骤。
+# - CNB 与 GitHub 各自构建同一 tag，同名资产字节与 SHA-256 不同，
+#   客户端按来源配对校验（CNB 摘要来自 CNB Release 自身）。
+# - Beta tag 也同步到 CNB，但只标为预发布、不占用 latest；重建旧 tag 不会把 latest 回退。
+# - 发布产物通过 glob 收集（APK + runtimes/android/*.tar.xz + SHA256SUMS.txt），
+#   新增运行时归档时无需再改本文件。
 
 main:
   push:
@@ -42,28 +48,38 @@ main:
                 exit 1
               }
             fi
-        - name: 构建 Debug APK
+        - name: 构建 Debug/Release APK
           script: |
             set -eu
             export ANDROID_HOME=/opt/android-sdk-linux
             export ANDROID_SDK_ROOT="$ANDROID_HOME"
             export MSLX_MAVEN_GOOGLE_MIRROR=https://maven.aliyun.com/repository/google
             export MSLX_MAVEN_CENTRAL_MIRROR=https://maven.aliyun.com/repository/public
+            # Gradle 缓存目录跟随挂载卷；卷不可写时回退到 HOME，避免流水线因缓存目录失败
+            GRADLE_HOME_DIR=/root/.gradle
+            if [ ! -d "$GRADLE_HOME_DIR" ] || [ ! -w "$GRADLE_HOME_DIR" ]; then
+              GRADLE_HOME_DIR="$HOME/.gradle"
+            fi
+            export GRADLE_USER_HOME="$GRADLE_HOME_DIR"
+            echo "GRADLE_USER_HOME=$GRADLE_USER_HOME"
             chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            # Release 变体只在 tag 流水线用签名配置构建；这里构建未签名 Release 以提前发现仅 Release 的编译/资源问题。
+            # 单元测试依赖宿主 CMake 编译的 JNI 库（镜像默认没有），仍由 GitHub Actions 覆盖。
+            ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
         - name: 收集 Debug APK
           script: |
             set -eu
-            ls -lh app/build/outputs/apk/debug
+            test -f app/build/outputs/apk/debug/app-debug.apk
             cp app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
             ls -lh app-debug.apk
         - name: 上传 Debug APK 附件
           image: cnbcool/attachments:latest
           settings:
             attachments:
-              - app-debug.apk
+              # 开发构建附件保留 14 天，避免长期占用仓库附件空间
+              "app-debug.apk": 14
 
-$:
+"v*":
   tag_push:
     - docker:
         image: mobiledevops/android-sdk-image:34.0.1
@@ -71,6 +87,18 @@ $:
           - /root/.gradle:cow
           - /opt/android-sdk-linux/ndk:cow
       stages:
+        - name: 安装构建工具
+          script: |
+            set -eu
+            if ! command -v git > /dev/null 2>&1; then
+              apt-get update -qq || true
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates || true
+            fi
+            git --version || { echo "ERROR: 缺少 git，无法检出依赖" >&2; exit 1; }
+            command -v curl > /dev/null 2>&1 || {
+              echo "ERROR: 缺少 curl，无法校验 Release 附件" >&2
+              exit 1
+            }
         - name: 预热 Android SDK（NDK）
           script: |
             set -eu
@@ -87,6 +115,7 @@ $:
               echo "ERROR: 未找到可执行的 sdkmanager" >&2
               exit 1
             fi
+            echo "sdkmanager: $SDKMAN"
             yes | "$SDKMAN" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
             yes | "$SDKMAN" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0" "platform-tools" \
               || echo "警告：platform/build-tools 预装失败，交由 AGP 自动下载" >&2
@@ -106,6 +135,10 @@ $:
             - https://cnb.cool/WLudy/Rolithax-secrets/-/blob/main/keystore.yml
           script: |
             set -eu
+            [ "${CNB_IS_TAG:-}" = "true" ] || {
+              echo "ERROR: 发布流水线必须由 tag 事件触发（CNB_IS_TAG=$CNB_IS_TAG）" >&2
+              exit 1
+            }
             export ANDROID_HOME=/opt/android-sdk-linux
             export ANDROID_SDK_ROOT="$ANDROID_HOME"
             export ANDROID_BUILD_TOOLS=35.0.0
@@ -113,9 +146,22 @@ $:
             export MSLX_MAVEN_CENTRAL_MIRROR=https://maven.aliyun.com/repository/public
             export RELEASE_TAG="${CNB_BRANCH:?缺少当前 Tag}"
             export RUNNER_TEMP="$PWD/.cnb-release"
+            GRADLE_HOME_DIR=/root/.gradle
+            if [ ! -d "$GRADLE_HOME_DIR" ] || [ ! -w "$GRADLE_HOME_DIR" ]; then
+              GRADLE_HOME_DIR="$HOME/.gradle"
+            fi
+            export GRADLE_USER_HOME="$GRADLE_HOME_DIR"
+            echo "tag=$RELEASE_TAG GRADLE_USER_HOME=$GRADLE_USER_HOME"
             mkdir -p "$RUNNER_TEMP"
             chmod +x gradlew
+            # 先确认签名工具存在，避免 prepare 脚本在 set -e 下静默失败
+            test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" || {
+              echo "ERROR: 缺少 apksigner：$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" >&2
+              exit 1
+            }
             bash .github/scripts/prepare-android-release.sh
+
+            # 追加 SHA-256 表到发布说明
             (
               cd "$RUNNER_TEMP/release-assets"
               printf '\n## SHA-256\n\n| 文件 | SHA-256 |\n| --- | --- |\n'
@@ -124,22 +170,75 @@ $:
               done < SHA256SUMS.txt
             ) >> "$RUNNER_TEMP/release-assets/release-notes.md"
 
-        - name: 创建 CNB Release
+            # 计算发布标记：Beta 一律预发布且不占用 latest；
+            # 正式版只有当前 tag 是最高正式版时才设置 latest，重建旧 tag 不会回退 latest。
+            case "$RELEASE_TAG" in
+              *-Beta) IS_BETA=true ;;
+              *) IS_BETA=false ;;
+            esac
+            if [ "$IS_BETA" = "true" ]; then
+              IS_LATEST=false
+            else
+              latest_stable=$(curl -fsSL "https://cnb.cool/${CNB_REPO_SLUG}/info/refs?service=git-upload-pack" \
+                | grep -oE 'refs/tags/[^ ^]+' | sed -e 's#refs/tags/##' -e 's#\^{}##' \
+                | grep -v -- '-Beta$' | sort -V | tail -1) || true
+              if [ -z "$latest_stable" ]; then
+                latest_stable=$(git tag --list 'v*' | grep -v -- '-Beta$' | sort -V | tail -1) || true
+              fi
+              if [ -z "$latest_stable" ]; then
+                echo "警告：无法判定最新正式版 tag，默认不设置 latest" >&2
+                IS_LATEST=false
+              elif [ "$RELEASE_TAG" = "$latest_stable" ]; then
+                IS_LATEST=true
+              else
+                IS_LATEST=false
+              fi
+            fi
+            printf 'IS_BETA=%s\nIS_LATEST=%s\n' "$IS_BETA" "$IS_LATEST" > "$RUNNER_TEMP/release-flags.env"
+            cat "$RUNNER_TEMP/release-flags.env"
+        - name: 创建 CNB Release（最新正式版）
           type: git:release
+          if: |
+            . "${CNB_BUILD_WORKSPACE:-.}/.cnb-release/release-flags.env"
+            [ "$IS_BETA" = "false" ] && [ "$IS_LATEST" = "true" ]
           options:
             descriptionFromFile: .cnb-release/release-assets/release-notes.md
             latest: true
-
+        - name: 创建 CNB Release（历史正式版重建）
+          type: git:release
+          if: |
+            . "${CNB_BUILD_WORKSPACE:-.}/.cnb-release/release-flags.env"
+            [ "$IS_BETA" = "false" ] && [ "$IS_LATEST" = "false" ]
+          options:
+            descriptionFromFile: .cnb-release/release-assets/release-notes.md
+            latest: false
+        - name: 创建 CNB Release（预发布）
+          type: git:release
+          if: |
+            . "${CNB_BUILD_WORKSPACE:-.}/.cnb-release/release-flags.env"
+            [ "$IS_BETA" = "true" ]
+          options:
+            descriptionFromFile: .cnb-release/release-assets/release-notes.md
+            preRelease: true
+            latest: false
         - name: 上传 Release 附件
           image: cnbcool/attachments:latest
           settings:
             attachments:
               - .cnb-release/release-assets/RolithaxLauncher.apk
-              - .cnb-release/release-assets/jre8-universal.tar.xz
-              - .cnb-release/release-assets/jre8-arm64-bin.tar.xz
-              - .cnb-release/release-assets/jre8-x86_64-bin.tar.xz
-              - .cnb-release/release-assets/jre17-arm64-20210825-release.tar.xz
-              - .cnb-release/release-assets/jre17-x86_64-20210825-release.tar.xz
-              - .cnb-release/release-assets/jre21-arm64-20260223-release.tar.xz
-              - .cnb-release/release-assets/jre25-arm64-20260223-release.tar.xz
+              - .cnb-release/release-assets/*.tar.xz
               - .cnb-release/release-assets/SHA256SUMS.txt
+        - name: 校验 Release 附件可下载
+          script: |
+            set -eu
+            tag="${CNB_BRANCH:?缺少当前 Tag}"
+            assets="RolithaxLauncher.apk SHA256SUMS.txt $(awk 'NF == 2 { sub(/^\*/, "", $2); print $2 }' runtimes/android/SHA256SUMS.txt)"
+            for name in $assets; do
+              url="https://cnb.cool/${CNB_REPO_SLUG}/-/releases/download/${tag}/${name}"
+              code=$(curl -fsSIL -o /dev/null -w '%{http_code}' --max-time 30 "$url" 2>/dev/null || true)
+              if [ "$code" != "200" ]; then
+                echo "ERROR: 附件不可下载：$name（HTTP ${code:-无响应}）" >&2
+                exit 1
+              fi
+              echo "OK $name"
+            done
