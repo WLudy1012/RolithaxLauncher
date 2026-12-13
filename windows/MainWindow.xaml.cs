@@ -179,12 +179,26 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var body = new StackPanel { Spacing = 20, MaxWidth = 1180, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        void SetInsets(double width) => scroll.Padding = width < 620
-            ? new Thickness(16, 16, 16, 20) : new Thickness(28, 24, 28, 32);
-        SetInsets(PageHost.ActualWidth);
-        scroll.SizeChanged += (_, args) => SetInsets(args.NewSize.Width);
+        var body = new StackPanel { Spacing = 20, MaxWidth = 1180, HorizontalAlignment = HorizontalAlignment.Left };
+        var scroll = new ScrollViewer
+        {
+            Content = body,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+        };
+        // 显式给出内容宽度：WinUI 的 ScrollViewer 在「Stretch + MaxWidth」组合下，
+        // 首次布局后会拿过期的内容宽度居中子元素，导致整页右移、右侧操作按钮被裁掉
+        // （连接管理里就表现为看不到/点不到「编辑」）。固定宽度后布局是确定的。
+        void Resize(double width)
+        {
+            var narrow = width < 620;
+            scroll.Padding = narrow
+                ? new Thickness(16, 16, 16, 20) : new Thickness(28, 24, 28, 32);
+            var horizontalPadding = narrow ? 32 : 56;
+            body.Width = Math.Max(320, Math.Min(1180, width - horizontalPadding));
+        }
+        Resize(PageHost.ActualWidth > 0 ? PageHost.ActualWidth : 1280);
+        scroll.SizeChanged += (_, args) => Resize(args.NewSize.Width);
         if (animate) AnimateEntrance(scroll);
         PageHost.Children.Add(scroll);
         switch (page)
