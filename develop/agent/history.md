@@ -24,6 +24,8 @@
 18. **分平台界面与多节点管理**：Android 使用 Material 3 底部导航和导航轨，将连接管理独立成页。实例列表保留各节点加载错误，批量停止按确认范围执行。Windows 交付切换到 .NET 10 WinUI 3，通过 C ABI 复用 Kotlin/Native Daemon 核心。HarmonyOS NEXT 增加安全连接存储、SignalR 控制台和分片文件传输。
 19. **CNB 镜像下载返修**：CNB 元数据回退此前从未真正可用——响应读取用了 okio 的定长 `readUtf8(4MB)`，正文不足上限时必然抛 `EOFException`；改为预取上限 +1 后读尽，并优先使用 CNB `/-/releases/tags/<tag>` 的 JSON（约 10KB），标签页 `__NEXT_DATA__` 仅作兜底；5xx/429 改为失败关闭，页面请求上限按请求次数计。同时修正镜像摘要配对：CNB 与 GitHub 同名 APK 字节不同，GitHub 元数据路径会补查 CNB 摘要，下载候选按「URL + 自身 SHA-256」成对；重定向改为逐跳白名单校验；下载支持取消与不确定进度；强制更新不再因取消系统安装器而消失。
 20. **CNB 工作流对齐**：CNB tag 流水线只由 `v*` 触发，Beta 发布为预发布且不占用 latest，正式版只有当前 tag 为最高正式 tag 时才设置 latest（重建旧 tag 不回退 latest）；附件按 `SHA256SUMS.txt` 动态收集并在上传后逐个 HEAD 校验。插件 CNB 发布固定检出 MSLX v1.7.3、补齐 Worker 压缩包与 ZIP 根目录 README，main 校验补前端类型检查/构建与 Worker 编译；GitHub 发布不再跳过 Beta 的 CNB 同步。
+21. **桌面端自动更新**：Windows 客户端启动检查 GitHub → CNB 的正式版元数据，展示发布说明，下载安装包并校验 SHA-256 后以静默参数运行 Inno Setup 完成原地升级；设置页可手动检查，`-Force` 版本不可跳过。Linux 客户端自动检查并下载校验 Linux 归档到下载目录，提示解压替换（运行中的安装目录不自动覆盖）。发布构建分别通过 `-p:Version` 与 `-ProlithaxVersion` 注入版本号。
+22. **CNB 桌面附件镜像**：CNB tag 流水线在 Release 创建后从 GitHub 下载 Windows/Linux 安装包，按 GitHub `SHA256SUMS.txt` 校验后上传为 CNB Release 附件；GitHub 不可达时跳过并告警，不影响 APK/JRE 发布。桌面端自动更新因此可从 CNB 完成，而不再受 GitHub 下载域限制。
 
 ## 当前实现依据
 
