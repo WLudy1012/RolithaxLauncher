@@ -23,6 +23,7 @@ extern "C" {
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -724,7 +725,10 @@ void parseSdk3(Plugin& plugin, const Json& manifest) {
                     (action.contains("path") && !relativePath(stringAt(action, "path", file)))) fail(file, 1, "Invalid file action");
             } else if (kind == "host-task") {
                 allowedKeys(action, {"kind", "taskId"}, file);
-                if (!symbol(stringAt(action, "taskId", file))) fail(file, 1, "Invalid host task ID");
+                const auto task = stringAt(action, "taskId", file);
+                if (task.empty() || task.size() > 64 || task.front() < 'a' || task.front() > 'z' ||
+                    task.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != std::string::npos)
+                    fail(file, 1, "Invalid host task ID");
             } else fail(file, 1, "Unknown action kind");
         }
         plugin.actions = actions;
@@ -868,14 +872,62 @@ std::string stripLog(const std::string& raw) {
             while (end < raw.size() && end - i - 2 < 32 && ((raw[end] >= '0' && raw[end] <= '9') || raw[end] == ';')) ++end;
             if (end < raw.size() && raw[end] == 'm') { i = end + 1; continue; }
         }
+        if (raw.compare(i, 2, "\xc2\xa7") == 0 && i + 2 < raw.size() &&
+            std::string_view("0123456789abcdefklmnorxABCDEFKLMNORX").find(raw[i + 2]) != std::string_view::npos) {
+            i += 3;
+            continue;
+        }
         clean += raw[i++];
     }
     return clean;
 }
+bool hasClock(std::string_view text) {
+    if (text.size() < 8 || text[2] != ':' || text[5] != ':') return false;
+    for (const auto offset : {0, 1, 3, 4, 6, 7})
+        if (text[offset] < '0' || text[offset] > '9') return false;
+    return true;
+}
+bool proxyLevel(std::string_view text) {
+    return text == "TRACE" || text == "DEBUG" || text == "INFO" || text == "WARN" ||
+           text == "ERROR" || text == "FATAL" || text == "WARNING" || text == "SEVERE" ||
+           text == "CONFIG" || text == "FINE" || text == "FINER" || text == "FINEST";
+}
 std::string messageBody(const std::string& plain) {
-    if (plain.size() < 15 || plain[0] != '[' || plain[3] != ':' || plain[6] != ':' || plain[9] != ']') return plain;
-    for (size_t i : {1, 2, 4, 5, 7, 8}) if (plain[i] < '0' || plain[i] > '9') return plain;
-    size_t pos = 10;
+    if (plain.size() < 15) return plain;
+    const std::string_view text = plain;
+    if (hasClock(text) && text.substr(8, 2) == " [") {
+        const auto end = text.find(']', 10);
+        if (end != text.npos && text.substr(end, 2) == "] " && proxyLevel(text.substr(10, end - 10)))
+            return plain.substr(end + 2);
+        return plain;
+    }
+    if (text.front() != '[') return plain;
+    size_t pos;
+    if (hasClock(text.substr(1))) {
+        if (text[9] == ' ') {
+            const auto end = text.find(']', 10);
+            if (end == text.npos || !proxyLevel(text.substr(10, end - 10))) return plain;
+            if (text.substr(end, 3) == "]: ") return plain.substr(end + 3);
+            if (text.substr(end, 3) == "] [") {
+                const auto loggerEnd = text.find(']', end + 3);
+                if (loggerEnd != text.npos && loggerEnd - end <= 98 && text.substr(loggerEnd, 3) == "]: ")
+                    return plain.substr(end + 2);
+            }
+            return plain;
+        }
+        if (text[9] != ']') return plain;
+        pos = 10;
+    } else {
+        if (text.size() <= 23 || text[10] != ' ' || !hasClock(text.substr(11)) || text[19] != '.' || text[23] != ']')
+            return plain;
+        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        const auto month = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        if (!std::all_of(text.begin() + 1, text.begin() + 3, digit) ||
+            !std::all_of(text.begin() + 3, text.begin() + 6, month) ||
+            !std::all_of(text.begin() + 6, text.begin() + 10, digit) ||
+            !std::all_of(text.begin() + 20, text.begin() + 23, digit)) return plain;
+        pos = 24;
+    }
     for (int group = 0; group < 2; ++group) {
         if (pos >= plain.size() || plain[pos] != ' ') return plain;
         pos = plain.find_first_not_of(' ', pos);
@@ -905,7 +957,8 @@ struct Model {
     }
     bool accept(const std::string& raw) {
         std::string cleaned;
-        const auto& plain = raw.find('\x1b') == std::string::npos ? raw : (cleaned = stripLog(raw));
+        const auto& plain = raw.find('\x1b') == std::string::npos && raw.find("\xc2\xa7") == std::string::npos
+            ? raw : (cleaned = stripLog(raw));
         if (!validText(plain)) return false;
         const auto line = messageBody(plain);
         Strings updates;
@@ -1007,7 +1060,8 @@ struct Session {
     Json request(const Json& request) {
         if (!request.is_object()) fail("request.json", 1, "Expected a request object");
         const auto op = stringAt(request, "op", "request.json");
-        if (op == "version") return {{"minSdk", 1}, {"maxSdk", 3}, {"runtimeVersion", "0.1.0"}, {"maxLogBatch", 128}, {"features", {"yaml.exclude", "yaml.boolean"}}};
+        if (op == "version") return {{"minSdk", 1}, {"maxSdk", 3}, {"runtimeVersion", "0.1.0"}, {"maxLogBatch", 128},
+            {"features", {"yaml.exclude", "yaml.boolean", "logs.extended-headers"}}};
         if (op == "snapshot") return snapshot();
         if (op == "inspect" || op == "reload") {
             if (!request.contains("source")) fail("request.json", 1, "Missing source");

@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
         return ServerRef(daemonId, instanceId)
     }
 
+    // lint 的 K2 UAST 会误报下面 produceState 没有赋值（实际在 lambda 内赋值），此处定点抑制
+    @Suppress("ProduceStateDoesNotAssignValue")
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)

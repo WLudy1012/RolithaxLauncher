@@ -21,7 +21,7 @@ Daemon / MSLAPI / 本地 JVM / Android 系统
 - `shared` 的通用源码包含远端 Daemon 协议、SignalR、资源规则和公共模型；Android 与桌面宿主分别注入网络和系统能力。Android 的迁移按接口逐步进行，未迁移的调用仍使用现有 Retrofit 仓库。
 - `shared` 的 `panels` 包包含 MCSL Future、MCSManager 10 与 Pterodactyl 的可复用协议适配。当前由 Android 注入 HTTP 与 WebSocket 客户端，并在连接页管理配置。 [第三方面板支持范围](remote-panels.md)
 - Windows 和 Linux 客户端面向远端 Daemon。Windows 使用 DPAPI，Linux 使用系统密钥库。本机 JVM、Shizuku 和 Android 前台服务由 `app` 管理。
-- Windows 工作区使用 .NET 10、WinUI 3、系统主题和 Per-Monitor V2 DPI。页面层级参考 MSLX Desktop 与 WebPanel，界面由本项目独立实现。宿主通过 C ABI 调用 `shared` 的 Kotlin/Native DLL，按 Daemon 打开独立会话。
+- Windows 工作区使用 .NET 10、WinUI 3、系统主题和 Per-Monitor V2 DPI。页面层级参考 MSLX Desktop 与 WebPanel，界面由本项目独立实现。宿主通过 C ABI 调用 `shared` 的 Kotlin/Native DLL，按 Daemon 打开独立会话。实例页把概览、Schema、命令行和设置列在顶栏。文件、启动配置、插件与模组、资源从实例设置进入。Schema 插件栏与右侧面板独立滚动，切换已安装插件时检查当前实例的版本和操作授权。
 - Linux 使用 Compose Desktop，Windows CI 的应用产物使用 WinUI 3。
 - 桌面控制台支持 Enter 发送、上下键浏览命令历史、日志搜索、跟随输出和复制。文件或实例配置有未保存修改时，工作区导航会请求确认；具体设计约定见 [`desktop/DESIGN.md`](../../desktop/DESIGN.md)。
 - 桌面文件管理器打开文件名为 `server.properties` 的文件时提供结构化和文本两种编辑模式，结构化模式复用 Android 的属性字段定义，并通过现有文件保存接口提交；它只展示文件中已有的已知、非续行字段。未知字段、注释和文件换行保留在文本中；新增字段、续行及自定义文件名需使用文本模式，当前不会从实例设置自动定位自定义路径。

@@ -74,10 +74,21 @@ MSLAPI 也使用 `{ code, message, data }` 包装。服务端核心、Java 运�
 - 首选 GitHub Releases API（`api.github.com`，`repos/WLudy1012/RolithaxLauncher/releases`）。
 - GitHub 不可达（大陆网络常见）时回退 CNB，全部匿名可读、不经任何第三方代理：
   - tag 发现：`GET https://cnb.cool/WLudy/RolithaxLauncher/info/refs?service=git-upload-pack`，按 `refs/tags/<tag>` 提取；
-  - 单个 release：`GET https://cnb.cool/WLudy/RolithaxLauncher/-/releases/tag/<tag>`，解析标签页服务端渲染的 `__NEXT_DATA__` 中 `props.pageProps.releasesDetailData.release`，取 `assets`（`name`/`path`/`hashValue`/`sizeInByte`）、`body`、`isPrerelease`。
-- 两个源解析后走同一套渠道过滤、版本比较与 APK 资产挑选逻辑；CNB 路径单次检查最多拉取 5 个标签页。
-- 强制更新判定：CNB 路径用全部候选 tag 的 `-Force` 后缀，加上实际取到页面的最新 release 说明中是否含「强制更新」（旧版兼容）。
-- CNB 标签页属于 Web 载体而非开放 API，解析失败按「该版本无可用元数据」跳过更早版本，不降级到无校验数据；请求带应用 User-Agent，响应体限 4MB。
+  - 单个 release：优先 `GET https://cnb.cool/WLudy/RolithaxLauncher/-/releases/tags/<tag>` 并带 `Accept: application/json`（响应约 10KB，字段同 GitHub Release）；JSON 不可用时退回标签页服务端渲染的 `__NEXT_DATA__`（`props.pageProps.releasesDetailData.release`）。
+- 两个源解析后走同一套渠道过滤、版本比较与 APK 资产挑选逻辑；CNB 路径单次检查最多请求 5 个标签页（按请求次数计，包含失败页）。
+- 失败关闭：CNB 返回 5xx/429/408 或解析异常时必须让检查失败，不能把「元数据源不可用」当成「已是最新版本」。
+- 预发布判定：`-Force` 是强制更新的稳定版；其余任何非空 tag 后缀（`-Beta`、`-Beta1`、`-rc1`）都按预发布处理。稳定渠道还会过滤 `prerelease=true` 的 Release。
+- 强制更新判定：CNB 路径用全部候选 tag 的 `-Force` 后缀，加上实际取到页面的 release 说明中是否含「强制更新」（旧版兼容）。
+- CNB 标签页/JSON 属于 Web 载体而非开放 API，解析失败按「该版本无可用元数据」跳过更早版本，不降级到无校验数据；请求带应用 User-Agent，响应体限 4MB。
+
+### 镜像摘要配对
+
+CNB 与 GitHub 各自构建同一个 tag，同名 APK 的字节与 SHA-256 不同（实测 v1.8.0–v1.8.6 均如此）。因此：
+
+- GitHub 元数据可用时，额外补查同一 tag 的 CNB Release（一次 JSON 请求）取镜像资产自己的 SHA-256；只有查到才启用镜像下载地址，查不到就只走 GitHub。
+- CNB 元数据路径的摘要与制品同源，可直接作为镜像摘要。
+- 下载候选必须按「URL + 该 URL 自己的 SHA-256」成对出现，任一源校验失败只影响该源，不会拿错摘要。
+- 下载重定向逐跳校验：每一跳都必须是白名单内的 HTTPS 443 地址，由客户端自行跟随，不交给 OkHttp 自动跳转。
 
 ### 更新下载域名信任
 

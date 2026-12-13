@@ -2,6 +2,7 @@ package com.wludy.rolithax.launcher.data.localengine
 
 import com.wludy.rolithax.launcher.data.AppLogger
 import com.wludy.rolithax.launcher.data.InstanceRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -96,30 +97,28 @@ class LocalCoreInstaller(
         version: String,
         serverDir: File,
         meta: LocalInstanceMeta,
+        agreeEula: Boolean,
         onProgress: (Float) -> Unit = {},
     ): Result<Pair<File, LocalInstanceMeta>> = runCatching {
         val candidates = urls.filter { it.first.isNotBlank() && it.second.isNotBlank() }
         require(candidates.isNotEmpty()) { "核心下载地址或 SHA-256 为空，拒绝安装" }
         val target = File(serverDir, ServerFiles.SERVER_JAR_NAME)
-        var last: Throwable? = null
+        serverDir.mkdirs()
         for ((index, candidate) in candidates.withIndex()) {
             val (url, sha) = candidate
             try {
-                serverDir.mkdirs()
-                withContext(Dispatchers.IO) {
-                    LocalDownloader.download(url, target, sha) { p ->
-                        onProgress(((index + p) / candidates.size).coerceIn(0f, 1f))
-                    }
+                LocalDownloader.download(url, target, sha) { progress ->
+                    onProgress((index + progress) / candidates.size)
                 }
-                last = null
                 break
-            } catch (error: Throwable) {
-                last = error
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (index == candidates.lastIndex) throw error
                 AppLogger.w("LocalCore", "核心下载源失败，尝试下一个", error)
             }
         }
-        last?.let { throw it } ?: error("核心下载失败")
-        val finalMeta = ServerFiles.complete(serverDir, meta.copy(core = core, coreVersion = version)).getOrThrow()
+        val finalMeta = ServerFiles.complete(serverDir, meta.copy(core = core, coreVersion = version), agreeEula).getOrThrow()
         target to finalMeta
     }
 }

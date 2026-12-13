@@ -24,11 +24,18 @@ public sealed partial class MainWindow
         Closed += (_, _) => systemThemeSettings.Changed -= OnHighContrastChanged;
         UpdateWindowBackdrop();
         UpdateNavigationChrome(Navigation.DisplayMode);
+        Navigation.PaneOpened += (_, _) => UpdateNavigationChrome(Navigation.DisplayMode);
+        Navigation.PaneClosed += (_, _) => UpdateNavigationChrome(Navigation.DisplayMode);
         Navigation.DisplayModeChanged += (_, args) => UpdateNavigationChrome(args.DisplayMode);
         AppTitleBar.PaneToggleRequested += (_, _) =>
         {
             if (Navigation.IsEnabled)
                 Navigation.IsPaneOpen = !Navigation.IsPaneOpen;
+        };
+        Root.SizeChanged += (_, args) =>
+        {
+            var mode = args.NewSize.Width < 560 ? NavigationViewPaneDisplayMode.LeftMinimal : NavigationViewPaneDisplayMode.LeftCompact;
+            if (Navigation.PaneDisplayMode != mode) Navigation.PaneDisplayMode = mode;
         };
         Root.Loaded += InitializeWindowLimits;
     }
@@ -57,9 +64,8 @@ public sealed partial class MainWindow
 
     private void UpdateNavigationChrome(NavigationViewDisplayMode mode)
     {
-        NavigationContext.Visibility = mode == NavigationViewDisplayMode.Compact
-            ? Visibility.Collapsed : Visibility.Visible;
-        AppTitleBar.IsPaneToggleButtonVisible = mode == NavigationViewDisplayMode.Minimal;
+        NavigationContext.Visibility = Navigation.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        AppTitleBar.IsPaneToggleButtonVisible = true;
         var minimal = mode == NavigationViewDisplayMode.Minimal;
         WorkspaceSurface.CornerRadius = minimal ? new CornerRadius(0) : new CornerRadius(8, 0, 0, 0);
         WorkspaceSurface.BorderThickness = new Thickness(minimal ? 0 : 1, 1, 0, 0);

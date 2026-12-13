@@ -68,11 +68,11 @@ class Daemon(BaseHTTPRequestHandler):
         elif url.path == "/api/instance/list":
             self.envelope([dict(id=7, name="测试服", status=2)])
         elif url.path == f"{SCHEMA}/capabilities":
-            self.envelope(dict(protocolVersion=1, pluginVersion="fixture"))
+            self.envelope(dict(protocolVersion=1, pluginVersion="fixture", hostPlatform="macos"))
         elif url.path == f"{SCHEMA}/instances/7/layout":
             self.envelope(dict(kind="mcdr", gameDirectory="server", pluginDirectories=["plugins"]))
         elif url.path == f"{SCHEMA}/instances/7/tasks":
-            self.envelope([dict(id="fixture", title="测试任务", description="C ABI fixture")])
+            self.envelope([dict(id="fixture.status", title="测试任务", description="C ABI fixture")])
         elif url.path == "/api/files/instance/7/download" and parse_qs(url.query).get("path") == ["服务器.properties"]:
             self.reply(200, FILE, "application/octet-stream")
         elif url.path == HUB and parse_qs(url.query).get("id") == ["fixture-hub"] and self.headers.get("Upgrade", "").lower() == "websocket":
@@ -103,7 +103,7 @@ class Daemon(BaseHTTPRequestHandler):
                 title="Version fixture", description="Read version")))
         elif path == f"{SCHEMA}/instances/7/preflight" and json.loads(body) == dict(kind="mod", target="test_mod", commandProbeId="probe-" + "a" * 32):
             self.envelope(dict(status="found", version="4.5.6", source="hostCommand"))
-        elif path == f"{SCHEMA}/instances/7/tasks/fixture/run" and json.loads(body) == {}:
+        elif path == f"{SCHEMA}/instances/7/tasks/fixture.status/run" and json.loads(body) == {}:
             TASK.set()
             self.envelope(dict(status="completed", output="测试成功", exitCode=0, truncated=False))
         else:
@@ -286,7 +286,8 @@ def verify(library):
             assert not request("consolePanelImport", **console, source=dict(source, ui="<!DOCTYPE panel>"), allowedCommands=[])["ok"]
             unchanged = call("consolePoll", **console, afterSequence=2, afterPanelRevision=granted["revision"])
             assert "panel" not in unchanged
-            assert call("schemaCapabilities")["protocolVersion"] == 1
+            capabilities = call("schemaCapabilities")
+            assert capabilities["protocolVersion"] == 1 and capabilities["hostPlatform"] == "macos"
             assert call("schemaLayout", id=7)["pluginDirectories"] == ["plugins"]
             assert call("schemaPreflight", id=7, kind="mcdrPlugin", target="probe")["version"] == "1.2.3"
             preflight_target = dict(id=7, kind="mod", target="test_mod")
@@ -300,7 +301,7 @@ def verify(library):
                     id="fixture.actions", name="测试任务", version="1.0.0", sdkVersion=3, server="paper", engine="lua",
                     description="C ABI fixture", authors=["Fixture"], license="MIT", homepage="https://example.test", icon="icon",
                     assets=[dict(id="icon", mediaType="image/png", sha256="0" * 64, size=8, path="assets/icon.png")],
-                    actions={"task": dict(kind="host-task", taskId="fixture")},
+                    actions={"task": dict(kind="host-task", taskId="fixture.status")},
                 )),
                 ui='<panel title="任务"><text id="status" label="状态" field="state"/><button id="run" label="运行" action="task"/></panel>',
                 lua='return { initial = { state = "Ready" }, on_log = function() return {} end, '
@@ -308,11 +309,11 @@ def verify(library):
             )
             panel_v3 = call("consolePanelImport", **console, source=source_v3, allowedCommands=["task"])
             task_action = dict(**console, actionId="task", packageRevision=panel_v3["packageRevision"])
-            assert call("consolePanelPrepareIntent", **task_action)["taskId"] == "fixture"
+            assert call("consolePanelPrepareIntent", **task_action)["taskId"] == "fixture.status"
             assert not request("schemaRunTask", **task_action, taskId="missing")["ok"] and not TASK.is_set()
             stale_task = dict(task_action, packageRevision=granted["packageRevision"])
-            assert not request("schemaRunTask", **stale_task, taskId="fixture")["ok"] and not TASK.is_set()
-            task = call("schemaRunTask", **task_action, taskId="fixture")
+            assert not request("schemaRunTask", **stale_task, taskId="fixture.status")["ok"] and not TASK.is_set()
+            task = call("schemaRunTask", **task_action, taskId="fixture.status")
             assert TASK.is_set() and task["output"] == "测试成功"
             result = call("consolePanelResult", **console, packageRevision=panel_v3["packageRevision"],
                           eventType="action", result=dict(status=task["status"]))

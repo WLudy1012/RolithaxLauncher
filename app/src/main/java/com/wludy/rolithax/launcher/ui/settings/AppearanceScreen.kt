@@ -1,11 +1,11 @@
 package com.wludy.rolithax.launcher.ui.settings
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,8 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -62,10 +62,12 @@ import com.wludy.rolithax.launcher.data.ThemeMode
 import com.wludy.rolithax.launcher.data.ThemeBrightness
 import com.wludy.rolithax.launcher.ui.theme.GlassHost
 import com.wludy.rolithax.launcher.ui.theme.GlassSurface
+import com.wludy.rolithax.launcher.ui.theme.LocalRolithaxDarkTheme
+import com.wludy.rolithax.launcher.ui.theme.PresetColor
 import com.wludy.rolithax.launcher.ui.theme.PresetColors
 import com.wludy.rolithax.launcher.ui.theme.ThemeConfig
 import com.wludy.rolithax.launcher.ui.theme.isRealtimeBlurSupported
-import com.wludy.rolithax.launcher.ui.theme.readableContentColor
+import com.wludy.rolithax.launcher.ui.theme.seedColorScheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -183,29 +185,38 @@ fun AppearanceScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("主题配色", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.size(8.dp))
-                    ThemeOption(
-                        title = "动态取色 (Material You)",
-                        subtitle = "跟随系统壁纸自动生成配色（Android 12+）",
-                        selected = settings.themeMode == ThemeMode.DYNAMIC,
-                        onClick = { viewModel.setTheme(ThemeMode.DYNAMIC, settings.seedColor) },
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    ThemeOption(
-                        title = "预设颜色",
-                        subtitle = "从下方挑选一个主题色",
-                        selected = settings.themeMode == ThemeMode.SEED,
-                        onClick = { viewModel.setTheme(ThemeMode.SEED, settings.seedColor) },
-                    )
-                    if (settings.themeMode == ThemeMode.SEED) {
-                        Spacer(Modifier.size(12.dp))
+                    val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    val usePreset = settings.themeMode == ThemeMode.SEED || !supportsDynamicColor
+                    if (supportsDynamicColor) {
+                        Column(Modifier.selectableGroup()) {
+                            ThemeOption(
+                                title = "跟随系统壁纸",
+                                subtitle = "使用 Android 的动态配色",
+                                selected = !usePreset,
+                                onClick = { viewModel.setTheme(ThemeMode.DYNAMIC, settings.seedColor) },
+                            )
+                            ThemeOption(
+                                title = "预设颜色",
+                                subtitle = "浅色和深色模式各有一套配色",
+                                selected = usePreset,
+                                onClick = { viewModel.setTheme(ThemeMode.SEED, settings.seedColor) },
+                            )
+                        }
+                    }
+                    if (usePreset) {
+                        Spacer(Modifier.size(8.dp))
+                        val presets = remember(settings.seedColor) {
+                            if (PresetColors.any { it.argb == settings.seedColor }) PresetColors
+                            else PresetColors + PresetColor("已保存配色", settings.seedColor)
+                        }
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            PresetColors.forEach { preset ->
-                                ColorDot(
-                                    name = preset.name,
-                                    color = Color(preset.argb),
+                            presets.forEach { preset ->
+                                PresetOption(
+                                    preset = preset,
                                     selected = settings.seedColor == preset.argb,
                                     onClick = { viewModel.setTheme(ThemeMode.SEED, preset.argb) },
                                 )
@@ -361,11 +372,12 @@ private fun ThemeOption(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        RadioButton(selected = selected, onClick = null)
         Spacer(Modifier.width(8.dp))
         Column {
             Text(title, style = MaterialTheme.typography.bodyLarge)
@@ -379,31 +391,40 @@ private fun ThemeOption(
 }
 
 @Composable
-private fun ColorDot(name: String, color: Color, selected: Boolean, onClick: () -> Unit) {
-    Box(
+private fun PresetOption(preset: PresetColor, selected: Boolean, onClick: () -> Unit) {
+    val dark = LocalRolithaxDarkTheme.current
+    val preview = remember(preset.argb, dark) { seedColorScheme(Color(preset.argb), dark) }
+    val shape = MaterialTheme.shapes.medium
+    Row(
         modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(color)
-            .then(
-                if (selected) {
-                    Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                } else {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                },
-            )
-            .semantics { contentDescription = "${name}主题色" }
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .clip(shape)
+            .background(if (selected) preview.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, if (selected) preview.primary else MaterialTheme.colorScheme.outlineVariant, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selected) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                // 色块本身可能是亮色（例：活力橙），固定的白色对勾会看不清
-                tint = readableContentColor(color),
-                modifier = Modifier.size(20.dp),
-            )
+        Box(Modifier.size(28.dp).clip(CircleShape)) {
+            Row(Modifier.fillMaxSize()) {
+                Spacer(Modifier.fillMaxSize().weight(2f).background(preview.primary))
+                Column(Modifier.fillMaxSize().weight(1f)) {
+                    Spacer(Modifier.fillMaxWidth().weight(1f).background(preview.secondary))
+                    Spacer(Modifier.fillMaxWidth().weight(1f).background(preview.tertiary))
+                }
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check, contentDescription = null, tint = preview.onPrimary,
+                    modifier = Modifier.align(Alignment.CenterStart).size(17.dp),
+                )
+            }
         }
+        Text(
+            preset.name,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) preview.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

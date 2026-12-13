@@ -22,7 +22,7 @@ filesDir/rolithax/
 `ServerFiles.complete` 负责幂等补全实例文件，并且绝不覆盖用户已经修改的内容：
 
 - `server.jar`：核心下载后的固定文件名。
-- `eula.txt`：与 Daemon 约定一致的同意文件。
+- `eula.txt` 记录实例的 EULA 选择。新建实例默认写入 `eula=false`。用户可以在向导里主动同意，也可以在首次启动时确认。补全文件、保存设置和重启均保留已有选择。
 - `server.properties`：服务端常见配置的默认值。
 - `instance.json`：名称、目录、核心、版本、运行时、内存、JVM 参数、保活和创建/更新时间等元数据。
 - `ops.json`、白名单、封禁名单等空数据文件。

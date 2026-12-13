@@ -140,58 +140,46 @@ public sealed partial class MainWindow
 
     private Grid ServerWorkspace(Node node, Server server)
     {
-        var root = new Grid { Margin = new Thickness(24, 20, 24, 24), RowSpacing = 12 };
+        var root = new Grid { Margin = new Thickness(16, 8, 16, 16), RowSpacing = 10 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        if (!node.Connection.IsThirdParty)
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var backLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        backLabel.Children.Add(new SymbolIcon(Symbol.Back) { Width = 16, Height = 16 });
-        backLabel.Children.Add(Text("服务器"));
-        var back = new HyperlinkButton { Content = backLabel, Padding = new Thickness(0, 4, 2, 4) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        var back = new Button { Content = new SymbolIcon(Symbol.Back), Style = Resource<Style>("SubtleButtonStyle") };
         AutomationProperties.SetName(back, "返回服务器列表");
+        ToolTipService.SetToolTip(back, "返回服务器列表");
         back.Click += (_, _) => { LeaveServer(); Render(); };
-        var nodeName = Secondary($"/  {node.Connection.Name}");
-        nodeName.VerticalAlignment = VerticalAlignment.Center;
-        nodeName.TextWrapping = TextWrapping.NoWrap;
-        nodeName.TextTrimming = TextTrimming.CharacterEllipsis;
-        var breadcrumb = new Grid { ColumnSpacing = 6 };
-        breadcrumb.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        breadcrumb.ColumnDefinitions.Add(new ColumnDefinition());
-        breadcrumb.Children.Add(back);
-        Grid.SetColumn(nodeName, 1);
-        breadcrumb.Children.Add(nodeName);
-        var titleText = Text(server.Name, "TitleTextBlockStyle");
-        AutomationProperties.SetHeadingLevel(titleText, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
-        var context = Actions(ServerState(server), Secondary(ServerDetail(server)));
-        var title = Stack(breadcrumb, titleText, context);
-        var commands = ServerCommands(node, server);
-        root.Children.Add(AdaptivePair(title, commands, 890));
-        if (!node.Connection.IsThirdParty)
+        var title = Text(server.Name, "SubtitleTextBlockStyle");
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+        root.Children.Add(AdaptivePair(IconAndDetails(back, title), WorkspaceTabs(node, server), 670));
+        if (IsServerSettingsTab(tab))
         {
-            var tabs = WorkspaceTabs(node, server);
-            Grid.SetRow(tabs, 1);
-            root.Children.Add(tabs);
+            var links = Actions();
+            foreach (var (key, name) in new[] { ("configuration", "启动配置"), ("files", "文件"),
+                         ("addons", "插件与模组"), ("resources", "资源") })
+                links.Children.Add(Button(name, () => RunAsync(() => ChangeTabAsync(node, server, key)), accent: key == tab));
+            Grid.SetRow(links, 1);
+            root.Children.Add(links);
         }
         workspaceBody = new Grid();
-        Grid.SetRow(workspaceBody, root.RowDefinitions.Count - 1);
+        Grid.SetRow(workspaceBody, 2);
         root.Children.Add(workspaceBody);
+        if (tab == "overview")
+            SetWorkspace(Card(Section("运行状态", Actions(ServerState(server), Secondary(ServerDetail(server))),
+                ServerCommands(node, server))), Card(Section("实例信息",
+                CompactStack(Secondary("所属连接"), Text(node.Connection.Name)), CompactStack(Secondary("实例名称"), Text(server.Name)))));
         if (tab is "console" or "console-panel")
             workspaceBody.Children.Add(ConsoleFor(node, server) is { } run
                 ? tab == "console" ? ConsolePanel(run, server) : ConsolePluginPanel(run)
                 : Card(Section("控制台尚未打开", Button("连接控制台",
                     () => RunAsync(() => ChangeTabAsync(node, server, tab)), accent: true))));
-        root.SizeChanged += (_, args) =>
-        {
-            var availableWidth = args.NewSize.Width + root.Margin.Left + root.Margin.Right;
-            var availableHeight = args.NewSize.Height + root.Margin.Top + root.Margin.Bottom;
-            var condensed = availableWidth < 570 || availableHeight < 535;
-            root.Margin = condensed ? new Thickness(14, 10, 14, 12) : new Thickness(24, 20, 24, 24);
-            root.RowSpacing = condensed ? 6 : 12;
-            titleText.FontSize = condensed ? 23 : 30;
-        };
         return root;
     }
+
+    private static bool IsServerSettingsTab(string destination) =>
+        destination is "files" or "configuration" or "addons" or "resources";
 
     private CommandBar ServerCommands(Node node, Server server)
     {
@@ -237,15 +225,16 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(selector, "服务器工作区");
         var compact = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(compact, "工作区选项");
-        foreach (var (key, label) in new (string, string)[]
-            { ("console-panel", "Rolithax Schema"), ("console", "原始日志"), ("files", "文件"), ("configuration", "配置"),
-                ("addons", "插件 / 模组"), ("resources", "资源") })
+        (string Key, string Label)[] destinations = node.Connection.IsThirdParty
+            ? [("overview", "概览"), ("console", "命令行")]
+            : [("overview", "概览"), ("console-panel", "Schema"), ("console", "命令行"), ("configuration", "设置")];
+        foreach (var (key, label) in destinations)
         {
             var item = new SelectorBarItem { Text = label, Tag = key };
             var option = new ComboBoxItem { Content = label, Tag = key };
             selector.Items.Add(item);
             compact.Items.Add(option);
-            if (key == tab)
+            if (key == tab || key == "configuration" && IsServerSettingsTab(tab))
             {
                 selector.SelectedItem = item;
                 compact.SelectedItem = option;
@@ -255,15 +244,18 @@ public sealed partial class MainWindow
             ? Task.CompletedTask : RunAsync(() => ChangeTabAsync(node, server, destination));
         selector.SelectionChanged += async (_, _) => await SelectAsync(selector.SelectedItem?.Tag as string);
         compact.SelectionChanged += async (_, _) => await SelectAsync((compact.SelectedItem as ComboBoxItem)?.Tag as string);
-        var tabs = new Grid();
+        var tabs = new Grid { MinWidth = 165 };
         tabs.Children.Add(selector);
         tabs.Children.Add(compact);
-        tabs.SizeChanged += (_, args) =>
+        void Update(double width)
         {
-            var narrow = args.NewSize.Width < 620;
+            var narrow = width < 590;
             selector.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
             compact.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        };
+        }
+        void OnHostSizeChanged(object sender, SizeChangedEventArgs args) => Update(args.NewSize.Width);
+        tabs.Loaded += (_, _) => { Update(PageHost.ActualWidth); PageHost.SizeChanged += OnHostSizeChanged; };
+        tabs.Unloaded += (_, _) => PageHost.SizeChanged -= OnHostSizeChanged;
         return tabs;
     }
 

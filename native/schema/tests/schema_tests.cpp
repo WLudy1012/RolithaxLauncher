@@ -96,6 +96,35 @@ void yaml(uint64_t id) {
     call(id, {{"op", "reload"}, {"source", numeric}});
     require(call(id, {{"op", "log"}, {"text", "X" + std::string(8180, '1')}}) == false, "Long numeric non-match stays bounded");
 }
+void proxyEnvelopes() {
+    const auto id = rolithax_schema_create();
+    const auto send = [&](const std::string& text) { return call(id, {{"op", "log"}, {"text", text}}); };
+    require(send("[12:34:56 INFO]: Alex joined the game") == true, "Velocity terminal envelope");
+    require(send("12:34:56 [INFO] Sam joined the game") == true, "BungeeCord terminal envelope");
+    require(send("12:34:56 [\xc2\xa7" "9INFO\xc2\xa7" "r] Mira joined the game") == true, "Colored BungeeCord terminal envelope");
+    require(send("[14May2024 11:44:00.645] [modloading-worker-0/INFO] [net.minecraftforge.common.ForgeMod/FORGEMOD]: Joe joined the game") == true, "Forge terminal envelope");
+    require(send("[15Jul2026 16:03:45.777] [modloading-worker-0/INFO] [net.neoforged.neoforge.common.NeoForgeMod/NEOFORGE-MOD]: Nina joined the game") == true, "NeoForge terminal envelope");
+    require(send("[12:34:56 INFO]: <Alex> Fake joined the game") == false, "Velocity chat spoof rejected");
+    require(send("12:34:56 [INFO] <Sam> Fake joined the game") == false, "BungeeCord chat spoof rejected");
+    require(send("[12:34:56 CUSTOM]: Fake joined the game") == false, "Unknown proxy log level");
+    require(send("[12:34:56 INFO] Fake joined the game") == false, "Missing Velocity message separator");
+    auto source = yamlSource();
+    source["rules"] = R"(initial:
+  progress: "0"
+  chunks: "0"
+rules:
+  geyser:
+    prefix: "[geyser]: Online Players ("
+    field: "chunks"
+    capture: "number"
+)";
+    source["ui"] = R"(<panel title="Geyser"><metric id="count" label="Sessions" field="chunks"/></panel>)";
+    call(id, {{"op", "reload"}, {"source", source}});
+    require(send("[12:34:56 INFO] [geyser]: \xc2\xa7" "eOnline Players (3): \xc2\xa7" "fAlex Steve Nina") == true,
+        "Velocity preserves the Geyser logger name and removes message colors");
+    require(call(id, {{"op", "snapshot"}})["values"]["chunks"] == "3", "Geyser session count");
+    rolithax_schema_destroy(id);
+}
 void lua(uint64_t id) {
     const auto valid = luaSource(R"(assert(os == nil and io == nil and package == nil and debug == nil and load == nil and pcall == nil)
 return {initial={state="waiting"},commands={query={text="lp info"}},on_log=function(line,state)
@@ -137,7 +166,7 @@ Json sdk3Source() {
         ],
         "actions":{
             "read-config":{"kind":"file","operation":"read","root":"mcdr-config","path":"config.yml"},
-            "host-status":{"kind":"host-task","taskId":"status"}
+            "host-status":{"kind":"host-task","taskId":"server.status"}
         },
         "preflight":[{"kind":"mcdrPlugin","id":"sample_plugin","version":"2.1.0-rc.1"}]
     })"}, {"ui", R"(<panel title="Extended">
@@ -238,7 +267,7 @@ int main() {
         call(id, {{"op", "logs"}, {"lines", {"Sam joined the game", 1}}}, false);
         require(call(id, {{"op", "snapshot"}}) == batched, "Malformed batch rejected before ingestion");
         rolithax_schema_destroy(other);
-        yaml(id); lua(id); sdk3(id); booleanCapture(id); concurrency();
+        yaml(id); lua(id); sdk3(id); booleanCapture(id); proxyEnvelopes(); concurrency();
         call(id, {{"op", "restore"}});
         require(call(id, {{"op", "snapshot"}})["pluginId"] == "rolithax.paper", "Restore builtin");
         rolithax_schema_destroy(id);

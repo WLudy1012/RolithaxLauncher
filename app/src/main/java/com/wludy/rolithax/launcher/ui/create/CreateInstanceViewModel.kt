@@ -25,6 +25,8 @@ import com.wludy.rolithax.launcher.data.model.ServerCoreMirror
 import com.wludy.rolithax.launcher.data.remote.CreationProgressClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -134,7 +136,7 @@ data class CreateInstanceUiState(
     val minM: Int = 1024,
     val maxM: Int = 4096,
     val args: String = "",
-    val ignoreEula: Boolean = true,
+    val ignoreEula: Boolean = false,
     // MCDR
     val mcdrPython: String = "python",
     val mcdrHandler: String = "",
@@ -209,6 +211,7 @@ class CreateInstanceViewModel(
     val message = _message.asSharedFlow()
 
     private var creationClient: CreationProgressClient? = null
+    private var localCreation: Job? = null
 
     init {
         if (initialSource == ServerRef.LOCAL_DAEMON_ID) {
@@ -863,14 +866,17 @@ class CreateInstanceViewModel(
                 error = null,
                 success = false,
                 creationProgress = 0.0,
+                createdDirName = "",
                 creationLogs = listOf(CreationLog("开始下载服务端核心 ${s.core}", null)),
             )
         }
-        viewModelScope.launch {
+        localCreation = viewModelScope.launch {
             LocalStorage.migrateLegacy(context)
             val global = runCatching { settingsStore.settingsFlow.first() }.getOrDefault(AppSettings())
             val placement = withContext(Dispatchers.IO) {
-                LocalInstanceStore.createDir(context, s.name, s.localInstanceStorage)
+                LocalInstanceStore.createDir(context, s.name, s.localInstanceStorage).also { placement ->
+                    _state.update { it.copy(createdDirName = placement.dirName) }
+                }
             }
             if (s.localInstanceStorage == InstanceStorage.PUBLIC && placement.storage == InstanceStorage.PRIVATE) {
                 // 未拿到「所有文件访问」：不阻断开服，静默降到私有并告知一句
@@ -896,7 +902,6 @@ class CreateInstanceViewModel(
             )
             _state.update {
                 it.copy(
-                    createdDirName = placement.dirName,
                     localInstanceStorage = placement.storage,
                     creationLogs = it.creationLogs +
                         CreationLog("实例目录：${LocalStorage.displayPath(context, placement.dir)}", null),
@@ -911,6 +916,7 @@ class CreateInstanceViewModel(
                 version = s.onlineGameVersion,
                 serverDir = placement.dir,
                 meta = meta,
+                agreeEula = s.ignoreEula,
             ) { p ->
                 _state.update { it.copy(creationProgress = (p * 100.0).coerceIn(0.0, 100.0)) }
             }.onSuccess { (_, finalMeta) ->
@@ -925,6 +931,7 @@ class CreateInstanceViewModel(
                     )
                 }
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 AppLogger.w("Create", "本机实例创建失败", e)
                 _state.update { it.copy(submitting = false, creating = false, error = "创建失败：${e.message}") }
                 _message.tryEmit("创建失败：${e.message}")
@@ -980,6 +987,20 @@ class CreateInstanceViewModel(
     }
 
     fun cancelCreation(cleanupFiles: Boolean = false) {
+        if (_state.value.target == "local") {
+            val job = localCreation ?: return
+            if (!job.isActive) return
+            viewModelScope.launch {
+                job.cancelAndJoin()
+                val directory = _state.value.createdDirName
+                if (cleanupFiles && directory.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { LocalInstanceStore.delete(getApplication(), directory) }
+                        .onFailure { _message.tryEmit("清理实例目录失败：${it.message}") }
+                }
+                _state.update { it.copy(creating = false, submitting = false) }
+            }
+            return
+        }
         val serverId = _state.value.createdServerId
         if (serverId.isBlank()) return
         viewModelScope.launch {

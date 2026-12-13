@@ -1,8 +1,13 @@
 package com.wludy.rolithax.launcher.data.remote
 
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class CnbReleaseSourceTest {
@@ -78,5 +83,103 @@ class CnbReleaseSourceTest {
         requireNotNull(mapped)
         assertTrue(mapped.assets.isEmpty())
         assertEquals("v1.8.0", mapped.tagName)
+    }
+
+    @Test
+    fun draftReleasePayloadIsRejectedEvenWithAssets() {
+        val draft = """
+            {"props":{"pageProps":{"releasesDetailData":{"release":{
+              "tagRef":"refs/tags/v1.9.0",
+              "isDraft":true,
+              "assets":[
+                {"name":"RolithaxLauncher.apk","path":"/WLudy/RolithaxLauncher/-/releases/download/v1.9.0/RolithaxLauncher.apk","sizeInByte":14648206}
+              ]
+            }}}}}
+        """.trimIndent()
+
+        assertNull(CnbReleaseSource.parseReleasePayload(draft, "v1.9.0"))
+    }
+
+    @Test
+    fun readCappedReadsBodiesShorterThanLimit() {
+        // 回归：okio 的 readUtf8(byteCount) 是精确读取，正文不足上限时曾抛 EOFException，
+        // 导致 CNB 元数据回退 100% 失效。
+        val body = """{"tag_name":"v1.8.6"}""".toResponseBody(null)
+
+        assertEquals("""{"tag_name":"v1.8.6"}""", CnbReleaseSource.readCapped(body, 4L * 1024 * 1024))
+    }
+
+    @Test
+    fun readCappedRejectsDeclaredOversize() {
+        val body = object : ResponseBody() {
+            override fun contentType() = null
+            override fun contentLength() = 10L
+            override fun source(): BufferedSource = Buffer().writeUtf8("0123456789")
+        }
+
+        try {
+            CnbReleaseSource.readCapped(body, 5)
+            fail("声明长度超过上限时应失败")
+        } catch (expected: IllegalStateException) {
+            assertTrue(expected.message.orEmpty().contains("响应过大"))
+        }
+    }
+
+    @Test
+    fun readCappedRejectsStreamingOversizeWithoutContentLength() {
+        val body = object : ResponseBody() {
+            override fun contentType() = null
+            override fun contentLength() = -1L
+            override fun source(): BufferedSource = Buffer().writeUtf8("0123456789")
+        }
+
+        try {
+            CnbReleaseSource.readCapped(body, 5)
+            fail("实际内容超过上限时应失败")
+        } catch (expected: IllegalStateException) {
+            assertTrue(expected.message.orEmpty().contains("响应过大"))
+        }
+    }
+
+    @Test
+    fun parsesReleaseJsonPayload() {
+        val json = """
+            {
+              "id":"2126691122225373184",
+              "tag_name":"v1.8.6",
+              "name":"v1.8.6",
+              "body":"# notes",
+              "draft":false,
+              "prerelease":false,
+              "is_latest":true,
+              "published_at":"2026-11-28T14:54:10Z",
+              "assets":[
+                {"name":"RolithaxLauncher.apk","path":"/WLudy/RolithaxLauncher/-/releases/download/v1.8.6/RolithaxLauncher.apk","browser_download_url":"https://cnb.cool/WLudy/RolithaxLauncher/-/releases/download/v1.8.6/RolithaxLauncher.apk","hash_value":"ea43f910b48ee6e40587dbf225b9285447f014eb23ae34e109bfe4c86f1a382e","size":14648206}
+              ]
+            }
+        """.trimIndent()
+
+        val release = requireNotNull(CnbReleaseSource.parseReleaseJson(json, "v1.8.6"))
+
+        assertEquals("v1.8.6", release.tagName)
+        assertEquals(false, release.prerelease)
+        val apk = release.assets.single()
+        assertEquals("RolithaxLauncher.apk", apk.name)
+        assertEquals(14_648_206L, apk.size)
+        assertEquals("sha256:ea43f910b48ee6e40587dbf225b9285447f014eb23ae34e109bfe4c86f1a382e", apk.digest)
+        assertEquals(
+            "https://cnb.cool/WLudy/RolithaxLauncher/-/releases/download/v1.8.6/RolithaxLauncher.apk",
+            apk.browserDownloadUrl,
+        )
+    }
+
+    @Test
+    fun draftJsonReleaseIsRejected() {
+        val json = """
+            {"tag_name":"v1.9.0","draft":true,
+             "assets":[{"name":"RolithaxLauncher.apk","path":"/WLudy/RolithaxLauncher/-/releases/download/v1.9.0/RolithaxLauncher.apk","size":14648206}]}
+        """.trimIndent()
+
+        assertNull(CnbReleaseSource.parseReleaseJson(json, "v1.9.0"))
     }
 }

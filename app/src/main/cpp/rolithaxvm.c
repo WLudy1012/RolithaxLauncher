@@ -19,6 +19,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -142,6 +143,25 @@ Java_com_wludy_rolithax_launcher_localengine_NativeVm_restoreStdio(JNIEnv *env, 
 
 /* ---------- 创建 JVM ---------- */
 
+static void preload_net_library(const char *vm_path, const char *java_home) {
+    char library[PATH_MAX];
+    const char *slash = strrchr(vm_path, '/');
+    size_t root_length = strlen(java_home);
+    while (slash && (size_t)(slash - vm_path) >= root_length) {
+        int length = snprintf(library, sizeof(library), "%.*s/libnet.so", (int)(slash - vm_path), vm_path);
+        if (length > 0 && (size_t)length < sizeof(library) && access(library, F_OK) == 0) {
+            if (!dlopen(library, RTLD_NOW | RTLD_GLOBAL)) {
+                LOGE("dlopen(%s) failed: %s", library, dlerror());
+            }
+            return;
+        }
+        do {
+            slash--;
+        } while (slash > vm_path && *slash != '/');
+        if (slash == vm_path) break;
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_com_wludy_rolithax_launcher_localengine_NativeVm_createJvm(JNIEnv *env, jclass clazz,
                                                     jstring libjvmPath, jstring jreRoot,
@@ -175,10 +195,12 @@ Java_com_wludy_rolithax_launcher_localengine_NativeVm_createJvm(JNIEnv *env, jcl
 
     g_jvmHandle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
     if (g_jvmHandle == NULL) {
-        LOGE("dlopen(%s) failed: %s", path, dlerror());
+        const char *error = dlerror();
+        int incompatible_pages = error && strstr(error, "program alignment") && strstr(error, "page size");
+        LOGE("dlopen(%s) failed: %s", path, error ? error : "unknown error");
         (*env)->ReleaseStringUTFChars(env, libjvmPath, path);
         (*env)->ReleaseStringUTFChars(env, jreRoot, jre);
-        return -2;
+        return incompatible_pages ? -20 : -2;
     }
     CreateJavaVM_t createJavaVM = (CreateJavaVM_t) dlsym(g_jvmHandle, "JNI_CreateJavaVM");
     if (createJavaVM == NULL) {
@@ -206,6 +228,7 @@ Java_com_wludy_rolithax_launcher_localengine_NativeVm_createJvm(JNIEnv *env, jcl
     JNIEnv *jenv = NULL;
     jint rc = createJavaVM(&g_vm, (void **) &jenv, &args);
     LOGI("JNI_CreateJavaVM rc=%d options=%d", rc, (int) count);
+    if (rc == JNI_OK) preload_net_library(path, jre);
 
     for (jsize i = 0; i < count; i++) {
         if (held[i] != NULL) {
