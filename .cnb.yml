@@ -228,11 +228,62 @@ main:
               - .cnb-release/release-assets/RolithaxLauncher.apk
               - .cnb-release/release-assets/*.tar.xz
               - .cnb-release/release-assets/SHA256SUMS.txt
+        - name: 同步 GitHub 桌面安装包
+          script: |
+            set -eu
+            tag="${CNB_BRANCH:?缺少当前 Tag}"
+            dest=.cnb-release/desktop
+            mkdir -p "$dest"
+            rm -f "$dest"/*.exe "$dest"/*.tar.gz "$dest/skip" 2>/dev/null || true
+            fetch() {
+              path="$1"
+              out="$2"
+              for base in \
+                "https://github.com/WLudy1012/RolithaxLauncher/releases/download/$tag" \
+                "https://gh-proxy.com/https://github.com/WLudy1012/RolithaxLauncher/releases/download/$tag" \
+                "https://ghfast.top/https://github.com/WLudy1012/RolithaxLauncher/releases/download/$tag"; do
+                echo "==> $base/$path"
+                if curl -fL --retry 2 --connect-timeout 20 --max-time 600 -o "$out" "$base/$path"; then
+                  return 0
+                fi
+              done
+              return 1
+            }
+            if ! fetch SHA256SUMS.txt "$dest/SHA256SUMS.txt"; then
+              echo "警告：无法获取 GitHub Release 校验清单，跳过桌面附件镜像" >&2
+              exit 0
+            fi
+            for name in RolithaxLauncher-Windows-x64-Setup.exe RolithaxLauncher-Linux.tar.gz; do
+              expected=$(awk -v n="$name" 'NF == 2 { sub(/^\*/, "", $2); if ($2 == n) print $1 }' "$dest/SHA256SUMS.txt")
+              if [ -z "$expected" ]; then
+                echo "警告：该 Release 没有 $name，跳过" >&2
+                continue
+              fi
+              fetch "$name" "$dest/$name" || { echo "ERROR: 下载 $name 失败" >&2; exit 1; }
+              actual=$(sha256sum "$dest/$name" | awk '{print $1}')
+              if [ "$actual" != "$expected" ]; then
+                echo "ERROR: $name SHA-256 与 GitHub Release 不一致" >&2
+                exit 1
+              fi
+              ls -lh "$dest/$name"
+            done
+            test -f "$dest/RolithaxLauncher-Windows-x64-Setup.exe" || touch "$dest/skip"
+        - name: 上传 GitHub 桌面附件
+          image: cnbcool/attachments:latest
+          if: |
+            test -f .cnb-release/desktop/RolithaxLauncher-Windows-x64-Setup.exe
+          settings:
+            attachments:
+              - .cnb-release/desktop/RolithaxLauncher-Windows-x64-Setup.exe
+              - .cnb-release/desktop/RolithaxLauncher-Linux.tar.gz
         - name: 校验 Release 附件可下载
           script: |
             set -eu
             tag="${CNB_BRANCH:?缺少当前 Tag}"
             assets="RolithaxLauncher.apk SHA256SUMS.txt $(awk 'NF == 2 { sub(/^\*/, "", $2); print $2 }' runtimes/android/SHA256SUMS.txt)"
+            for extra in RolithaxLauncher-Windows-x64-Setup.exe RolithaxLauncher-Linux.tar.gz; do
+              test -f ".cnb-release/desktop/$extra" && assets="$assets $extra"
+            done
             for name in $assets; do
               url="https://cnb.cool/${CNB_REPO_SLUG}/-/releases/download/${tag}/${name}"
               code=$(curl -fsSIL -o /dev/null -w '%{http_code}' --max-time 30 "$url" 2>/dev/null || true)

@@ -66,7 +66,18 @@ jobs:
           chmod +x gradlew
 
       - name: 测试并构建 Linux 应用
-        run: xvfb-run -a -s '-screen 0 1920x1080x24' ./gradlew :shared:testSchemaNative :shared:desktopTest :desktop:test :desktop:createDistributable --no-daemon --stacktrace
+        env:
+          APP_VERSION: ${{ inputs.app-version }}
+        run: |
+          version="$APP_VERSION"
+          if [ -z "$version" ]; then
+            version=$(sed -nE 's/^[[:space:]]*versionName.*\?: *"([^"]+)".*$/\1/p' app/build.gradle.kts)
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::无法读取应用版本"
+            exit 1
+          fi
+          xvfb-run -a -s '-screen 0 1920x1080x24' ./gradlew :shared:testSchemaNative :shared:desktopTest :desktop:test :desktop:createDistributable --no-daemon --stacktrace "-ProlithaxVersion=$version"
 
       - name: 归档 Linux 应用
         run: |
@@ -166,15 +177,23 @@ jobs:
         working-directory: windows
         env:
           DOTNET_SDK_VERSION: ${{ steps.dotnet.outputs.dotnet-version }}
+          APP_VERSION: ${{ inputs.app-version }}
         run: |
           if ($env:DOTNET_SDK_VERSION -notmatch '^10\.0\.\d+$') {
             throw '需要 .NET 10 正式版 SDK'
+          }
+          $version = $env:APP_VERSION
+          if ([string]::IsNullOrEmpty($version)) {
+            $entry = Select-String -Path ../app/build.gradle.kts -Pattern '^\s*versionName\s*=.*\?:\s*"(?<version>[^"]+)"'
+            if (!$entry) { throw '无法读取应用版本' }
+            $version = $entry.Matches[0].Groups['version'].Value
           }
           @{ sdk = @{ version = $env:DOTNET_SDK_VERSION; rollForward = 'disable' } } |
             ConvertTo-Json -Depth 3 | Set-Content global.json -Encoding utf8
           $core = (Resolve-Path '../shared/build/bin/mingwX64/releaseShared/rolithax_core.dll').Path
           $schema = (Resolve-Path '../shared/build/schema-native/bin/rolithax_schema.dll').Path
-          dotnet publish Rolithax.Windows.csproj -c Release -r win-x64 --self-contained true -o build/RolithaxLauncher "-p:RolithaxCorePath=$core" "-p:RolithaxSchemaPath=$schema"
+          # 注入版本号：应用内自动更新据此判断当前版本
+          dotnet publish Rolithax.Windows.csproj -c Release -r win-x64 --self-contained true -o build/RolithaxLauncher "-p:RolithaxCorePath=$core" "-p:RolithaxSchemaPath=$schema" "-p:Version=$version"
 
       - name: 验证 Windows 应用
         run: |

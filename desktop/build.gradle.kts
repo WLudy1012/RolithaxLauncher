@@ -43,9 +43,12 @@ tasks.matching { it.name.startsWith("prepare") && it.name.endsWith("AppResources
     dependsOn(prepareDesktopLegal)
 }
 
+val rolithaxVersion = providers.gradleProperty("rolithaxVersion").orElse("0.0.0")
+
 compose.desktop {
     application {
         mainClass = "com.wludy.rolithax.launcher.desktop.MainKt"
+        jvmArgs += listOf("-Drolithax.version=${rolithaxVersion.get()}")
         nativeDistributions {
             packageName = "RolithaxLauncher"
             appResourcesRootDir.set(layout.buildDirectory.dir("desktop-resources"))

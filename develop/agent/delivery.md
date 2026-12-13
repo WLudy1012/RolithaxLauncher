@@ -82,6 +82,7 @@ git diff --check
 - CNB 工作流负责 main 构建和 Tag 发布；阶段名称、任务名称和关键输出以中文为主，保留 Gradle、Android、Release、CNB 等技术名词。
 - CNB main 流水线构建 Debug 与未签名 Release APK，并给 Debug 附件设置 14 天 TTL；单元测试依赖宿主 CMake 编译的 JNI 库，由 GitHub Actions 覆盖。
 - CNB tag 流水线只由 `v*` tag 触发，按 `runtimes/android/SHA256SUMS.txt` 动态收集 APK 与运行时归档，上传后逐个 HEAD 校验可下载。正式版只有当前 tag 是最高正式 tag 时才设置 `latest`，重建旧 tag 不会把 latest 回退；Beta 只标为预发布。
+- CNB tag 流水线会在 Release 创建后从 GitHub 对应 Release 下载 Windows 安装程序与 Linux 归档，按 GitHub 的 `SHA256SUMS.txt` 校验后作为 CNB Release 附件镜像；GitHub 不可达时跳过并告警，不影响 APK/JRE 发布。桌面端自动更新据此在 GitHub 元数据不可用时回退 CNB。
 - CNB 与 GitHub 对同一 tag 各自构建，同名资产字节和 SHA-256 不同。客户端必须按来源配对校验摘要（CNB 摘要来自 CNB Release 自身），不能用一个源的摘要校验另一个源的文件。
 - 签名和镜像认证只通过 CI 的受保护配置注入，具体凭据不进入仓库、脚本、文档或日志。
 - CNB tag 构建通过 `pipeline imports` 从私有密钥仓库 `WLudy/Rolithax-secrets` 的 `main/keystore.yml` 读取 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`；该文件须用 `allow_slugs` 授权 `WLudy/RolithaxLauncher`，否则流水线初始化会因资源权限失败。

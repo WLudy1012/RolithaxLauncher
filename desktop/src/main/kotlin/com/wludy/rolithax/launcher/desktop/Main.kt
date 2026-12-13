@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.wludy.rolithax.launcher.shared.DaemonInstance
 import com.wludy.rolithax.launcher.shared.DaemonFile
 import com.wludy.rolithax.launcher.shared.DaemonUser
@@ -89,6 +93,12 @@ fun main() = application {
 private fun DesktopApp(closeRequested: Boolean, onCancelClose: () -> Unit, onExit: () -> Unit) {
     val scope = rememberCoroutineScope()
     val controller = remember(scope) { DesktopController(scope) }
+    var pendingUpdate by remember { mutableStateOf<DesktopUpdater.Update?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        pendingUpdate = runCatching { withContext(Dispatchers.IO) { DesktopUpdater.checkForUpdate() } }.getOrNull()
+    }
     DisposableEffect(controller) { onDispose { controller.close() } }
     LaunchedEffect(controller) { controller.loadSaved() }
     val state = controller.state
@@ -107,6 +117,77 @@ private fun DesktopApp(closeRequested: Boolean, onCancelClose: () -> Unit, onExi
     controller.state.profile?.let { profile ->
         ProfileDialog(profile, controller.state.busy, controller.state.error, controller::saveProfile, controller::closeProfile)
     }
+    pendingUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = { if (!updateBusy) pendingUpdate = null },
+            title = { Text("发现新版本 v${update.version}") },
+            text = {
+                Column {
+                    Text("当前 ${DesktopUpdater.currentVersion} → 新版本 ${update.version}")
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                        Text(trimUpdateNotes(update.notes))
+                    }
+                    updateMessage?.let { message ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(message)
+                    }
+                }
+            },
+            confirmButton = {
+                WindowsButton(
+                    onClick = {
+                        if (updateBusy) return@WindowsButton
+                        updateBusy = true
+                        updateMessage = null
+                        scope.launch {
+                            try {
+                                val file = withContext(Dispatchers.IO) { DesktopUpdater.download(update) }
+                                updateMessage = "已下载并校验：${file.absolutePath}\n解压后替换安装目录并重启即可完成更新。"
+                                runCatching { java.awt.Desktop.getDesktop().open(file.parentFile) }
+                            } catch (error: Exception) {
+                                updateMessage = "更新下载失败：${error.message ?: "未知错误"}"
+                            } finally {
+                                updateBusy = false
+                            }
+                        }
+                    },
+                    enabled = !updateBusy,
+                ) { Text(if (updateBusy) "下载中…" else "下载更新") }
+            },
+            dismissButton = {
+                WindowsTextButton(onClick = { pendingUpdate = null }, enabled = !updateBusy) { Text("稍后") }
+            },
+        )
+    }
+}
+
+/** 把 Release 的 Markdown 说明精简为适合弹窗的纯文本。 */
+private fun trimUpdateNotes(notes: String): String {
+    if (notes.isBlank()) return "本次更新没有提供说明。"
+    val builder = StringBuilder()
+    var lastBlank = true
+    for (raw in notes.lineSequence()) {
+        val line = raw.trim()
+        if (line.isEmpty()) {
+            if (!lastBlank && builder.isNotEmpty()) builder.append('\n')
+            lastBlank = true
+            continue
+        }
+        if (line.startsWith("|") || line.startsWith("---") || line.startsWith("<!--")) continue
+        val text = line
+            .replace(Regex("^#{1,6}\\s*"), "")
+            .replace(Regex("^>\\s*"), "")
+            .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+            .replace("**", "")
+            .replace("`", "")
+            .trim()
+        if (text.isEmpty()) continue
+        builder.appendLine(text)
+        lastBlank = false
+    }
+    return builder.toString().trim().ifEmpty { "本次更新没有提供说明。" }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

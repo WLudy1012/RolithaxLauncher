@@ -130,6 +130,20 @@ public sealed partial class MainWindow : Window
             }
             Render();
         });
+        // 开发构建（0.0.0）不自动检查更新，避免本地调试时反复弹窗；发布构建自动检查。
+        // 等窗口完成首帧布局后再检查，避免 ContentDialog 在 XamlRoot 就绪前抛错。
+        if (CurrentVersion() != "0.0.0")
+        {
+            var timer = DispatcherQueue.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(900);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _ = CheckForUpdatesAsync(manual: false);
+            };
+            timer.Start();
+        }
     }
 
     private void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -602,6 +616,10 @@ public sealed partial class MainWindow : Window
         if (active is { Connection.IsThirdParty: false } node)
             body.Children.Add(Card(Section("账户", Entry("当前账户", node.Connection.Name,
                 Button("查看资料", () => RunAsync(() => ShowProfileAsync(node)))))));
+        body.Children.Add(Card(Section("应用更新", Entry(
+            $"当前版本 {CurrentVersion()}",
+            "从 GitHub 或 CNB 检查正式版本，下载并校验安装包后启动更新。",
+            Button("检查更新", () => CheckForUpdatesAsync(manual: true))))));
         body.Children.Add(Card(Section("关于", CompactStack(
             Text("Rolithax Launcher", "BodyStrongTextBlockStyle"), Secondary("Windows 远端管理  ·  WinUI 3")))));
     }
