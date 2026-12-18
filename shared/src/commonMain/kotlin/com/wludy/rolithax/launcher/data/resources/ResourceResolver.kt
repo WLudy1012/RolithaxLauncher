@@ -568,6 +568,38 @@ private class ResolutionSession(
             }
             return null
         }
+        // 两个来源的根都要在依赖分配前选定：它们的等价必需依赖会先后进入 discovered。
+        // 必须在此处合并尚未分配的等价 pending 目标，否则稍后会被当成两个项目（重复安装或误报文件名冲突）。
+        if (dependencyTokens.isNotEmpty()) {
+            for (pending in state.targets.values.toList()) {
+                if (pending.isRoot || pending.key == parent.key || pending.key in state.assigned ||
+                    pending.key !in state.discovered) continue
+                val pendingIdentity = fetchProject(pending.providerId, pending.projectId, pending.fallbackType)
+                if (pendingIdentity is Lookup.Failed) {
+                    return Failure(
+                        "无法确认 ${parentName} 的必需依赖 ${targetProjectId} 是否已由另一来源等价资源满足（${pendingIdentity.description}）",
+                        setOf(parentProjectId, targetProjectId),
+                    )
+                }
+                val pendingTokens = (pendingIdentity as Lookup.Present).value?.let(::identityTokens).orEmpty()
+                if (pendingTokens.none(dependencyTokens::contains)) continue
+                if (fixedVersionId != null && pending.providerId != providerId) {
+                    return Failure(
+                        "版本约束冲突：${parentName} 需要 ${dependencyProject?.name ?: targetProjectId} 的版本 $fixedVersionId，" +
+                            "但已排队的是另一来源的等价资源",
+                        setOf(parentProjectId, targetProjectId),
+                    )
+                }
+                state.requiredBy.getOrPut(pending.key) { LinkedHashSet() } += parentProjectId.ifBlank { parent.key }
+                if (fixedVersionId != null) {
+                    val list = state.constraints.getOrPut(pending.key) { ArrayList() }
+                    if (list.none { it.parentKey == parent.key && it.versionId == fixedVersionId && it.parentProjectId == parentProjectId }) {
+                        list += FixedConstraint(fixedVersionId, parent.key, parentProjectId, parentName)
+                    }
+                }
+                return null
+            }
+        }
         state.requiredBy.getOrPut(targetKey) { LinkedHashSet() } += parentProjectId.ifBlank { parent.key }
         val existing = state.assigned[targetKey]
         if (existing != null) {

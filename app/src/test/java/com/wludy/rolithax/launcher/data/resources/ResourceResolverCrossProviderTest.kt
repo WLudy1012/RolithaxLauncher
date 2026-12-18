@@ -243,4 +243,74 @@ class ResourceResolverCrossProviderTest {
         assertTrue(result.entries.isEmpty())
         assertTrue(result.issues.toString(), result.issues.toString().contains("加载器"))
     }
+
+    @Test
+    fun requiredDependenciesWithSameIdentityQueuedFromTwoProvidersDeduplicateBeforeAssignment(): Unit = runBlocking {
+        // 两个来源的根各自声明必需依赖：Modrinth → Modrinth Fabric API，CurseForge → CurseForge Fabric API。
+        // 依赖在根全部选定后才分配；不能因为 pending 等价项未去重而出现重复安装或误报文件名冲突。
+        val mrApp = project("mrapp", "modrinth", "mr-app", "MR App")
+        val cfApp = project("cfapp", "curseforge", "cf-app", "CF App")
+        val mrFabric = project("mr-fabric", "modrinth", "fabric-api", "Fabric API")
+        val cfFabric = project("306612", "curseforge", "fabric-api", "Fabric API")
+        val catalog = Catalog(
+            projects = mapOf(
+                "modrinth:mrapp" to mrApp,
+                "curseforge:cfapp" to cfApp,
+                "modrinth:mr-fabric" to mrFabric,
+                "curseforge:306612" to cfFabric,
+            ),
+            versions = mapOf(
+                "modrinth:mrapp" to listOf(version("mr-app-1", listOf(ResourceDependency("mr-fabric", null, "required")))),
+                "curseforge:cfapp" to listOf(
+                    version("cf-app-1", listOf(ResourceDependency("306612", null, "required")), fileName = "cf-app.jar"),
+                ),
+                "modrinth:mr-fabric" to listOf(version("mr-fabric-1", fileName = "fabric-api.jar")),
+                "curseforge:306612" to listOf(version("cf-fabric-1", fileName = "fabric-api.jar")),
+            ),
+        )
+        for (cart in listOf(
+            listOf(entry(mrApp, "modrinth"), entry(cfApp, "curseforge")),
+            listOf(entry(cfApp, "curseforge"), entry(mrApp, "modrinth")),
+        )) {
+            val result = ResourceResolver(catalog).resolve(cart, "1.21.1", "fabric")
+            assertTrue(result.issues.toString(), !result.blocked)
+            val expectedDependency = if (cart.first().providerId == "modrinth") "mr-fabric" else "306612"
+            assertEquals(cart.map { it.project.id } + expectedDependency, result.entries.map { it.project.id })
+            assertEquals("等价必需依赖只能保留一个条目：${result.entries.map { "${it.providerId}:${it.project.id}" }}", 3, result.entries.size)
+            assertEquals(1, result.entries.count { it.project.slug == "fabric-api" })
+            assertEquals(1, result.issues.count { it.message.startsWith("已自动加入必需依赖：") })
+        }
+    }
+
+    @Test
+    fun pendingEquivalentDependenciesWithDifferentFilenamesDoNotEnterPlanTwice(): Unit = runBlocking {
+        val mrApp = project("mrapp", "modrinth", "mr-app", "MR App")
+        val cfApp = project("cfapp", "curseforge", "cf-app", "CF App")
+        val mrFabric = project("mr-fabric", "modrinth", "fabric-api", "Fabric API")
+        val cfFabric = project("306612", "curseforge", "fabric-api", "Fabric API")
+        val catalog = Catalog(
+            projects = mapOf(
+                "modrinth:mrapp" to mrApp,
+                "curseforge:cfapp" to cfApp,
+                "modrinth:mr-fabric" to mrFabric,
+                "curseforge:306612" to cfFabric,
+            ),
+            versions = mapOf(
+                "modrinth:mrapp" to listOf(version("mr-app-1", listOf(ResourceDependency("mr-fabric", null, "required")))),
+                "curseforge:cfapp" to listOf(
+                    version("cf-app-1", listOf(ResourceDependency("306612", null, "required")), fileName = "cf-app.jar"),
+                ),
+                "modrinth:mr-fabric" to listOf(version("mr-fabric-1", fileName = "fabric-api-mr.jar")),
+                "curseforge:306612" to listOf(version("cf-fabric-1", fileName = "fabric-api-cf.jar")),
+            ),
+        )
+        val result = ResourceResolver(catalog).resolve(
+            listOf(entry(mrApp, "modrinth"), entry(cfApp, "curseforge")),
+            "1.21.1",
+            "fabric",
+        )
+        assertTrue(result.issues.toString(), !result.blocked)
+        assertEquals(listOf("mrapp", "cfapp", "mr-fabric"), result.entries.map { it.project.id })
+        assertEquals(1, result.entries.count { it.project.slug == "fabric-api" })
+    }
 }
