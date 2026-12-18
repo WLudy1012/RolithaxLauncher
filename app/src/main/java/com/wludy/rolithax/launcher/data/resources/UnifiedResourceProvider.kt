@@ -27,7 +27,7 @@ class UnifiedResourceProvider(
         val active = activeProviders(filter.type)
         if (active.isEmpty()) return ResourceSearchPage(emptyList(), 0, 0, null)
         val target = maxOf(limit, perProviderLimit).coerceAtMost(100)
-        val errors = mutableListOf<Throwable>()
+        val errors = mutableListOf<Pair<String, Throwable>>()
         val pages = coroutineScope {
             active.map { provider ->
                 async {
@@ -45,14 +45,26 @@ class UnifiedResourceProvider(
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (error: Throwable) {
-                        synchronized(errors) { errors += error }
+                        synchronized(errors) { errors += provider.id to error }
                         ResourceSearchPage(emptyList(), 0, 0, null)
                     }
                 }
             }.awaitAll()
         }
-        if (pages.all { it.projects.isEmpty() } && errors.isNotEmpty() && errors.size == active.size) {
-            throw IllegalStateException("所有资源来源均不可用：${errors.first().message ?: "网络错误"}", errors.first())
+        if (pages.all { it.projects.isEmpty() } && errors.isNotEmpty()) {
+            val detail = errors.joinToString("；") { (providerId, error) ->
+                val label = when (providerId) {
+                    CURSEFORGE_PROVIDER_ID -> "CurseForge"
+                    "modrinth" -> "Modrinth"
+                    else -> providerId
+                }
+                "$label：${error.message?.takeIf(String::isNotBlank) ?: "网络错误"}"
+            }
+            if (errors.size == active.size) {
+                throw IllegalStateException("所有资源来源均不可用：$detail", errors.first().second)
+            }
+            // 一个来源失败、另一个成功但为空：不能把来源故障误报成“没有匹配资源”。
+            throw IllegalStateException("部分资源来源不可用，无法确认是否没有匹配资源：$detail", errors.first().second)
         }
         val merged = mutableListOf<ResourceProject>()
         val seen = mutableSetOf<String>()

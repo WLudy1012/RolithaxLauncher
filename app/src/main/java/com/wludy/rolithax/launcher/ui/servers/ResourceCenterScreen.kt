@@ -538,7 +538,11 @@ private fun ResourceDetailPage(
                     )
                     if (project.type == "mod" && !project.serverCompatible) {
                         Text(
-                            "该资源在来源中标记为仅客户端；服务端安装会自动跳过不兼容项或给出阻断说明。",
+                            if (project.providerId == CURSEFORGE_PROVIDER_ID) {
+                                "CurseForge 项目级标记来自 latestFiles 近似值；安装解析会按文件级 Client/Server 标签判断并回溯可用版本。"
+                            } else {
+                                "该资源在来源中标记为仅客户端；服务端安装会自动跳过不兼容项或给出阻断说明。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -704,7 +708,10 @@ private fun ResourceTags(project: ResourceProject) {
     val loaders = project.loaders.take(2)
     // 上游列表顺序因来源而异，展示前两个容易误导；版本多时只显示数量，具体兼容性由安装前解析。
     val versions = if (project.gameVersions.size > 3) listOf("${project.gameVersions.size} 个版本") else project.gameVersions
-    if (loaders.isEmpty() && versions.isEmpty() && project.serverCompatible) return
+    // CurseForge 项目级标记只是 latestFiles 近似值，不能当作“仅客户端”结论；由解析阶段按文件标签判断。
+    val showClientOnly = !project.serverCompatible &&
+        !project.providerId.equals(CURSEFORGE_PROVIDER_ID, ignoreCase = true)
+    if (loaders.isEmpty() && versions.isEmpty() && !showClientOnly) return
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 1.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -712,7 +719,7 @@ private fun ResourceTags(project: ResourceProject) {
     ) {
         loaders.forEach { ResourceTag(it.replaceFirstChar(Char::uppercase)) }
         versions.forEach { ResourceTag(it) }
-        if (!project.serverCompatible) ResourceTag("仅客户端")
+        if (showClientOnly) ResourceTag("仅客户端")
     }
 }
 
@@ -797,7 +804,7 @@ private fun FilterBar(
             )
             if (providerId == "all") {
                 Text(
-                    "“适配服务端”会即时过滤 Modrinth；CurseForge 搜索结果按 latestFiles 标签近似过滤，最终以安装解析时的文件标签为准。",
+                    "“适配服务端”会即时过滤 Modrinth；CurseForge 不按项目级 latestFiles 近似值隐藏，最终在安装解析时按文件级 Client/Server 标签判断。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -62,6 +62,16 @@ class UnifiedResourceProviderTest {
             bothBroken.search(ResourceFilter("mod", providerId = ALL_PROVIDERS_ID), 20, 0, null)
         }.exceptionOrNull()
         assertTrue(error is IllegalStateException)
+
+        // 一个来源失败、另一个成功但为空：应暴露部分失败，不能误报“没有匹配资源”。
+        val empty = FakeProvider("modrinth", emptyList())
+        val partial = UnifiedResourceProvider(listOf(empty, broken))
+        val partialError = runCatching {
+            partial.search(ResourceFilter("mod", providerId = ALL_PROVIDERS_ID), 20, 0, null)
+        }.exceptionOrNull()
+        assertTrue("应抛出部分来源失败，实际 $partialError", partialError is IllegalStateException)
+        assertTrue(partialError?.message, partialError?.message.orEmpty().contains("部分资源来源不可用"))
+        assertTrue(partialError?.message, partialError?.message.orEmpty().contains("mirror down"))
     }
 
     @Test

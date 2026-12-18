@@ -215,7 +215,9 @@ public sealed partial class MainWindow
             if (author.Length > 0)
                 meta.Add(author);
             if (item.Field("serverCompatible").ValueKind == JsonValueKind.False)
-                meta.Add("仅客户端 / 不支持服务端");
+                meta.Add(string.Equals(providerId, "curseforge", StringComparison.OrdinalIgnoreCase)
+                    ? "来源标记仅客户端（以文件标签为准）"
+                    : "仅客户端 / 不支持服务端");
             var info = CompactStack(
                 Text(title, "BodyStrongTextBlockStyle"),
                 Secondary(string.Join("  ·  ", meta)),
@@ -251,7 +253,9 @@ public sealed partial class MainWindow
         if (downloads > 0)
             meta.Add($"{downloads:N0} 次下载");
         if (item.Field("serverCompatible").ValueKind == JsonValueKind.False)
-            meta.Add("仅客户端 / 不支持服务端");
+            meta.Add(string.Equals(providerId, "curseforge", StringComparison.OrdinalIgnoreCase)
+                ? "来源标记仅客户端（以文件标签为准）"
+                : "仅客户端 / 不支持服务端");
         var titleBlock = Text(title, "SubtitleTextBlockStyle");
         titleBlock.FontSize = 20;
         titleBlock.IsTextSelectionEnabled = true;

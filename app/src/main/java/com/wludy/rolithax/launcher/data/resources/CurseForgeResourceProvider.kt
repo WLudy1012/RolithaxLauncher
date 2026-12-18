@@ -104,14 +104,15 @@ internal class CurseForgeResourceProvider(
         val project = body.data?.toDomain() ?: return null
         val description = try {
             requestWithFallback(notFoundIsFinal = false) { cfApi, key, route ->
-                cfApi.description(key, id).requireBody(route, notFound = true).data
+                // 显式包一层成功结果：200 且 data=null 是“确认无介绍”，不能当作请求失败而继续回退/报无 Key。
+                CurseForgeDescriptionResult(cfApi.description(key, id).requireBody(route, notFound = true).data)
             }
         } catch (error: CancellationException) {
             throw error
         } catch (_: CurseForgeAllRoutesNotFound) {
             // 只有两条路由都明确 404（确认没有介绍）才降级；5xx/网络失败必须抛给详情页重试。
             null
-        }
+        }?.text
         val summary = translatedSummaries(listOf(id))[id]?.takeIf(String::isNotBlank) ?: project.summary
         return project.copy(
             summary = summary,
@@ -413,6 +414,9 @@ private class CurseForgeNotFound : RuntimeException()
 /** 两条路由都明确返回 404：仅这种“确认无介绍”场景允许调用方降级为空描述。 */
 private class CurseForgeAllRoutesNotFound(private val failures: List<String>) :
     RuntimeException(failures.joinToString("；"))
+
+/** 非空包装表示请求已成功（即使 data=null），避免把合法的空介绍当成尝试失败。 */
+private class CurseForgeDescriptionResult(val text: String?)
 
 private class CurseForgeHttpException(val status: Int, message: String) : RuntimeException(message)
 

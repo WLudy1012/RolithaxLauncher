@@ -197,14 +197,21 @@ class ResourceCenterV2Client(
                 }
             }.awaitAll()
         }
-        val errors = outcomes.mapNotNull { it.error }
-        if (outcomes.all { it.projects.isEmpty() } && errors.isNotEmpty() && errors.size == outcomes.size) {
-            val detail = errors.mapNotNull { it.message?.takeIf(String::isNotBlank) }.distinct()
-                .joinToString("；").ifEmpty { "网络错误" }
-            throw ResourceClientException(
-                "所有资源来源均不可用：$detail",
-                errors.first(),
-            )
+        val failed = outcomes.filter { it.error != null }
+        if (outcomes.all { it.projects.isEmpty() } && failed.isNotEmpty()) {
+            val detail = failed.joinToString("；") { outcome ->
+                val label = when (outcome.provider) {
+                    MODRINTH_PROVIDER_ID -> "Modrinth"
+                    CURSEFORGE_PROVIDER_ID -> "CurseForge"
+                    else -> outcome.provider
+                }
+                "$label：${outcome.error?.message?.takeIf(String::isNotBlank) ?: "请求失败"}"
+            }
+            if (failed.size == outcomes.size) {
+                throw ResourceClientException("所有资源来源均不可用：$detail", failed.first().error)
+            }
+            // 一个来源失败、另一个成功但为空：不能把来源故障误报成“没有匹配资源”。
+            throw ResourceClientException("部分资源来源不可用，无法确认是否没有匹配资源：$detail", failed.first().error)
         }
         val translated = outcomes.map { outcome ->
             when (outcome.provider) {

@@ -513,6 +513,31 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
+    fun aggregateSearchFailsLoudlyWhenOneSourceFailsAndOtherHasNoHits() = runTest {
+        val http = HttpClient(MockEngine { request ->
+            when (request.url.host) {
+                "api.modrinth.com" -> respond("""{"hits":[]}""")
+                "api.mslmc.cn", "mod.mcimirror.top", "api.curseforge.com" ->
+                    respond("", HttpStatusCode.ServiceUnavailable)
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val error = assertFailsWith<ResourceClientException> {
+                client.search("nothing-matches", "mod", "1.21.1", "fabric", providerId = "all")
+            }
+            val message = error.message.orEmpty()
+            assertTrue(message.contains("部分资源来源不可用"), message)
+            assertTrue(message.contains("CurseForge"), message)
+            assertTrue(message.contains("无法确认是否没有匹配资源"), message)
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun cancellationIsPropagatedInsteadOfBeingWrapped() = runTest {
         val http = HttpClient(MockEngine { request ->
             throw CancellationException("cancelled by test: ${request.url}")

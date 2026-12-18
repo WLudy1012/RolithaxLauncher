@@ -410,6 +410,21 @@ class CurseForgeResourceProviderTest {
     }
 
     @Test
+    fun projectDescriptionEmptyDataOnMirrorIsConfirmedEmptyNotProviderFailure() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(json(projectBody()))
+            cluster.mirror.enqueue(json("""{"data":null}"""))
+            val provider = cluster.provider()
+            val project = requireNotNull(provider.project("31"))
+            assertEquals("Example mod", project.name)
+            assertNull(project.description)
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(0, cluster.official.requestCount)
+        }
+    }
+
+    @Test
     fun projectErrorsReportReadableFailureWithoutLeakingToken() = runBlocking {
         Cluster().use { cluster ->
             cluster.msl.enqueue(tokenResponse())
