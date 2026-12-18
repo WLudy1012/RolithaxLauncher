@@ -30,6 +30,8 @@ Daemon 连接凭据使用 Android Keystore 支持的 AES-GCM 加密后写入 Dat
 
 应用更新、JRE、服务端核心和资源文件需要检查最终下载域名、协议、文件类型和 SHA-256。缺少可信摘要、响应被截断或摘要不匹配时必须失败关闭；不能因为镜像不可用而降级到无校验下载。更新安装前检查 APK 文件类型，避免把错误页面交给系统安装器。
 
+资源中心的 Modrinth/CurseForge 镜像下载同样逐候选校验主机白名单、HTTPS、摘要与长度；CurseForge 公共令牌仅从 MSLAPI 获取并只发送给官方或 MCIM 镜像的 `x-api-key` 头，用户自配 Key 只发官方 API，均不得进入日志、错误或配置快照。服务端核心仅接受 MSLAPI 的 `file-ovo.mslmc.cn` / `file.mslmc.cn` 下载域名。
+
 ## 运行日志
 
 `AppLogger` 提供可查看、复制、导出和清理的日志，按大小轮转并清理过期文件。Release 默认关闭 verbose/debug，只保留必要的信息、警告和错误。异常记录应包含异常类型、脱敏后的消息、阶段和关联信息，不能为了脱敏而丢掉定位问题所需的结构。

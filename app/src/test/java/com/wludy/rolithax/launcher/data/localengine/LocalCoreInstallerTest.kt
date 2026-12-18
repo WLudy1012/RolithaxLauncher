@@ -24,7 +24,7 @@ class LocalCoreInstallerTest {
             http.enqueue(MockResponse().setBody(content))
             val sources = listOf("primary", "mirror").map { http.url("/$it").toString() to digest }
             val dir = files.newFolder("qa")
-            val (jar, meta) = LocalCoreInstaller(InstanceRepository()).installFromUrls(
+            val (jar, meta) = LocalCoreInstaller(InstanceRepository(), allowedHosts = null).installFromUrls(
                 sources, "paper", "1.20.4", dir, LocalInstanceMeta(name = "QA"), agreeEula = false,
             ).getOrThrow()
 
@@ -35,5 +35,17 @@ class LocalCoreInstallerTest {
             assertFalse(dir.resolve("server.jar.part").exists())
             assertEquals(2, http.requestCount)
         }
+    }
+
+    @Test
+    fun untrustedCoreHostIsRejectedBeforeAnyRequest() = runBlocking {
+        val dir = files.newFolder("blocked")
+        val error = runCatching {
+            LocalCoreInstaller(InstanceRepository()).installFromUrls(
+                listOf("https://evil.example/core.jar" to "a".repeat(64)),
+                "paper", "1.20.4", dir, LocalInstanceMeta(name = "QA"), agreeEula = false,
+            ).getOrThrow()
+        }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("域名不受支持"))
     }
 }

@@ -174,7 +174,11 @@ suspend fun DaemonClient.cancelResourceTaskPayload(id: String) {
 data class DaemonResourceTask(val id: String, val status: String, val progress: Int = 0, val message: String = "", val installedFiles: List<String> = emptyList())
 
 suspend fun DaemonClient.installResources(id: Long, gameVersion: String, loader: String, items: List<DaemonResourceInstallItem>): DaemonResourceTask {
-    require(gameVersion.isNotBlank() && loader.isNotBlank() && items.isNotEmpty() && items.all { it.projectId.isNotBlank() && it.versionId.isNotBlank() && it.type in setOf("mod", "plugin", "modpack", "datapack") })
+    require(
+        gameVersion.isNotBlank() && items.isNotEmpty() &&
+            items.all { it.projectId.isNotBlank() && it.versionId.isNotBlank() && it.type in setOf("mod", "plugin", "modpack", "datapack") } &&
+            (loader.isNotBlank() || items.all { it.type == "datapack" }),
+    ) { "目标版本、加载器或安装项无效：纯数据包可留空加载器，其余资源必须提供加载器" }
     val request = DaemonResourceInstallRequest(id, gameVersion, loader, items)
     return json.decodeFromJsonElement<DaemonResourceTask>(post("api/plugin/mslx-plugin-rolithax/resources/install", json.encodeToString(request), allowAccepted = true)
         ?: throw DaemonException("Daemon 未返回安装任务")).checked()

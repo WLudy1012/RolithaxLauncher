@@ -40,11 +40,11 @@ Android APK 採用 v2 和 v3 簽章。應用程式內可以檢查並安裝更新
 | 平台 | 目前範圍 | 驗證邊界 |
 | --- | --- | --- |
 | Android | 遠端管理、本機開服與資源中心 | 保留既有能力，部分遠端呼叫已接入共用層 |
-| [Windows](windows/README.md) | 多 Daemon、實例控制、主控台、檔案、設定、插件及使用者管理 | x64，透過 C ABI 共用 Kotlin/Native 用戶端 |
-| [Linux](desktop/README.md) | 多 Daemon、實例控制、主控台、檔案、設定、資源及使用者管理 | x64，Compose Desktop |
+| [Windows](windows/README.md) | 多 Daemon、實例控制、主控台、檔案、設定、插件、資源中心及使用者管理 | x64，透過 C ABI 共用 Kotlin/Native 用戶端 |
+| [Linux](desktop/README.md) | 多 Daemon、實例控制、主控台、檔案、設定、資源中心及使用者管理 | x64，Compose Desktop |
 | [HarmonyOS NEXT](harmony/README.md) | 儲存多個 Daemon、搜尋和控制實例、主控台及檔案管理 | 原生 ARM64 專案，HAP 與實機驗收待驗證 |
 
-Windows 工作區參考 MSLX 的管理頁面層級，使用 WinUI 3 獨立實作。下方功能主要描述 Android 端。
+Windows 工作區參考 MSLX 的管理頁面層級，使用 WinUI 3 獨立實作。下方功能主要描述 Android 端，資源中心同時涵蓋 Windows 與 Linux 遠端實例。
 
 桌面開發包可從成功的[桌面持續整合](https://github.com/WLudy1012/RolithaxLauncher/actions/workflows/desktop.yml)執行中下載。
 
@@ -64,8 +64,8 @@ Windows 工作區參考 MSLX 的管理頁面層級，使用 WinUI 3 獨立實作
 
 **建立與資源中心**
 - 建立精靈涵蓋基本資訊、伺服器核心、Java 環境、資源配置與確認，支援線上核心庫、遠端下載、本機上傳與整合包。
-- 資源中心支援 Modrinth 的模組、外掛、整合包與資料包。篩選可跟隨目標實例，也可手動指定遊戲版本與載入器。安裝前會統一檢查相依性與衝突。
-- 在 Android 的「資源中心 → 資源來源 → CurseForge」填入自己的官方 API Key，即可瀏覽模組並安裝到本機實例。遠端 Daemon 可透過 Rolithax 外掛直接安裝 Modrinth 資源。 [資源中心說明](develop/agent/resource-center.md)
+- 資源中心整合 Modrinth（模組、外掛、整合包、資料包）與 CurseForge（模組），支援 Android（本機/遠端）、Windows 與 Linux 遠端實例（遠端 CurseForge 需 Rolithax Daemon 外掛 v1.4.0+），預設「全部來源」會並行檢索兩者並依 slug 去重。Modrinth 官方 API 優先、失敗回退 MCIM 鏡像；CurseForge 透過 MSLAPI 公共權杖經 MCIM 鏡像優先並回退官方。下載統一優先 MCIM/MSLMC 鏡像再回退原始 CDN，每個候選都校驗主機、摘要與長度。
+- 點擊資源進入詳情頁，不需要手動選擇版本。Android、Windows 與 Linux 共用同一套自動解析規則：統一安裝前會自動解析相容版本、遞迴補齊必要相依性、偵測不相容與檔案衝突並回溯決策；無法解決時會停止安裝並說明原因。 [資源中心說明](develop/agent/resource-center.md)
 
 **本機開服**
 - 不依賴 Daemon、Termux 或 proot，直接在手機上執行 Minecraft Java 伺服器，詳見[本機開服](#本機開服)。

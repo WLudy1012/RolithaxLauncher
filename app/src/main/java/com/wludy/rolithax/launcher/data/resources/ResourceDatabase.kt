@@ -28,6 +28,8 @@ data class ResourceItemEntity(
     val gameVersions: String,
     val serverCompatible: Boolean,
     val clientCompatible: Boolean,
+    val providerId: String = "modrinth",
+    val slug: String? = null,
 )
 
 @Entity(tableName = "resource_sync")
@@ -106,7 +108,7 @@ interface ResourceDao {
 
 @Database(
     entities = [ResourceItemEntity::class, ResourceSyncEntity::class, ResourceVersionEntity::class, ResourceCartEntity::class],
-    version = 2,
+    version = 4,
     exportSchema = false,
 )
 abstract class ResourceDatabase : RoomDatabase() {
@@ -116,6 +118,19 @@ abstract class ResourceDatabase : RoomDatabase() {
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE resource_items ADD COLUMN clientCompatible INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE resource_items ADD COLUMN providerId TEXT NOT NULL DEFAULT 'modrinth'")
+                db.execSQL("UPDATE resource_items SET providerId = 'curseforge' WHERE queryKey LIKE 'curseforge|%'")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE resource_items ADD COLUMN slug TEXT")
             }
         }
     }

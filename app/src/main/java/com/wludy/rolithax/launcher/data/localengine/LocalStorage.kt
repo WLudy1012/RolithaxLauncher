@@ -11,6 +11,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /**
  * 本机实例的存放位置。
@@ -67,6 +68,9 @@ object LocalStorage {
     private var publicRootMigrated = false
     private const val LEGACY_JRE_DIR = "jre"
     private const val LEGACY_WORLDS_DIR = "worlds"
+    private const val MAX_DIR_NAME_LENGTH = 48
+    private const val MAX_DIR_NAME_ALLOCATION_ATTEMPTS = 10_000
+    private const val MAX_DIR_NAME_FALLBACK_ATTEMPTS = 8
 
     /** 数据根目录。 */
     fun root(context: Context): File = File(context.filesDir, ROOT_NAME)
@@ -132,10 +136,11 @@ object LocalStorage {
     fun publicStorageSettingsFallbackIntent(): Intent =
         Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
 
-    /** 目录名消毒：只保留字母/数字/下划线/点/连字符，中文等其它字符用 `_` 代替。 */
+    /** 目录名消毒：只保留字母/数字/下划线/点/连字符、中文，其它字符用 `_` 代替。结果幂等且不超过 48 字符。 */
     fun sanitizeName(name: String): String {
         val cleaned = name.trim().replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]"), "_")
-        return cleaned.trim('.', '_', '-').ifBlank { "server" }.take(48)
+        // 先截断再清理首尾符号：避免第 48 位是 `.`/`_`/`-` 时二次消毒得到不同结果。
+        return cleaned.take(MAX_DIR_NAME_LENGTH).trim('.', '_', '-').ifBlank { "server" }
     }
 
     /**
@@ -150,16 +155,47 @@ object LocalStorage {
 
     /**
      * 分配一个在**两个根目录下都不冲突**的实例目录名（保证 `ServerRef.local(目录名)` 唯一）。
-     * 已存在时依次追加 `-2`、`-3`…（消毒后的名字本身不含非法字符，无需再消毒）。
+     * 已存在时依次追加 `-2`、`-3`…；后缀占用名字长度预算，保证返回的候选名经过
+     * [sanitizeName] 后仍是自身（`serverDir(context, dirName).name == dirName`）。
      */
-    fun allocateDirName(context: Context, name: String): String {
+    fun allocateDirName(context: Context, name: String): String =
+        allocateUniqueDirName(name) { candidate -> existsServerDir(context, candidate) }
+
+    /**
+     * 纯分配逻辑（便于单测）：同名候选按序号递增并限制尝试次数，超出后改用短随机后缀兜底，
+     * 避免超长名称/同名实例导致无限循环。`exists` 需要覆盖私有与公共两个根。
+     */
+    internal fun allocateUniqueDirName(
+        name: String,
+        fallbackSuffix: () -> String = { UUID.randomUUID().toString().replace("-", "").take(8) },
+        maxSequentialAttempts: Int = MAX_DIR_NAME_ALLOCATION_ATTEMPTS,
+        fallbackAttempts: Int = MAX_DIR_NAME_FALLBACK_ATTEMPTS,
+        exists: (String) -> Boolean,
+    ): String {
+        require(maxSequentialAttempts >= 0 && fallbackAttempts >= 0) { "目录名分配次数上限无效" }
         val base = sanitizeName(name)
-        var candidate = base
-        var index = 2
-        while (existsServerDir(context, candidate)) {
-            candidate = "$base-$index"
-            index++
+        if (!exists(base)) return base
+        for (index in 2..(maxSequentialAttempts + 1)) {
+            val candidate = withDirNameSuffix(base, "-$index")
+            if (!exists(candidate)) return candidate
         }
+        repeat(fallbackAttempts) {
+            val suffix = fallbackSuffix().trim('.', '_', '-')
+            if (suffix.isNotEmpty()) {
+                val candidate = withDirNameSuffix(base, "-$suffix")
+                if (!exists(candidate)) return candidate
+            }
+        }
+        throw IllegalStateException("同名实例过多，无法分配目录名：$base")
+    }
+
+    /** 把后缀拼到截断后的基名上，确保总长不超过上限且结果已消毒稳定。 */
+    private fun withDirNameSuffix(base: String, suffix: String): String {
+        require(suffix.length < MAX_DIR_NAME_LENGTH) { "目录名后缀过长" }
+        val room = MAX_DIR_NAME_LENGTH - suffix.length
+        val prefix = base.take(room).trimEnd('.', '_', '-').ifBlank { "server".take(room).ifBlank { "s" } }
+        val candidate = prefix + suffix
+        check(sanitizeName(candidate) == candidate) { "目录名校验不一致：$candidate" }
         return candidate
     }
 

@@ -252,7 +252,11 @@ internal sealed class SchemaLibrary
         if (!File.Exists(index)) return state = new LibraryState([], []);
         using var input = File.OpenRead(index);
         if (input.Length > IndexLimit) throw new InvalidDataException("Schema 安装索引过大。");
-        return state = JsonSerializer.Deserialize<LibraryState>(input, Json) ?? throw new InvalidDataException("Schema 安装索引无效。");
+        var loaded = JsonSerializer.Deserialize<LibraryState>(input, Json);
+        if (loaded?.Installations is null || loaded.Bindings is null)
+            throw new InvalidDataException("Schema 安装索引无效。");
+        state = loaded;
+        return state;
     }
 
     private void Save(LibraryState next)

@@ -24,6 +24,9 @@ ACTION = threading.Event()
 REDIRECTED = threading.Event()
 TASK = threading.Event()
 MCSL_COMMAND = threading.Event()
+RESOURCE_INSTALL = threading.Event()
+RESOURCE_CANCEL = threading.Event()
+RESOURCE_INSTALL_BODY = {}
 
 
 class Daemon(BaseHTTPRequestHandler):
@@ -67,6 +70,9 @@ class Daemon(BaseHTTPRequestHandler):
             self.reply(302, b"", headers=(("Location", "/redirect-target"),))
         elif url.path == "/api/instance/list":
             self.envelope([dict(id=7, name="测试服", status=2)])
+        elif url.path == "/api/plugin/mslx-plugin-rolithax/resources/install/fixture-install":
+            self.envelope(dict(id="fixture-install", status="running", progress=40,
+                               message="正在安装测试资源", installedFiles=["mods/fixture.jar"]))
         elif url.path == f"{SCHEMA}/capabilities":
             self.envelope(dict(protocolVersion=1, pluginVersion="fixture", hostPlatform="macos"))
         elif url.path == f"{SCHEMA}/instances/7/layout":
@@ -85,7 +91,14 @@ class Daemon(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if path == "/api/instance/action":
+        if path == "/api/plugin/mslx-plugin-rolithax/resources/install":
+            RESOURCE_INSTALL_BODY.update(json.loads(body))
+            self.envelope(dict(id="fixture-install", status="queued", progress=0, message="等待安装", installedFiles=[]))
+            RESOURCE_INSTALL.set()
+        elif path == "/api/plugin/mslx-plugin-rolithax/resources/install/fixture-install/cancel":
+            RESOURCE_CANCEL.set()
+            self.envelope(None)
+        elif path == "/api/instance/action":
             if json.loads(body) == dict(id=7, action="stop"):
                 ACTION.set()
                 self.envelope(None)
@@ -234,6 +247,46 @@ def verify(library):
         try:
             assert call("status")["version"] == "fixture"
             assert call("instances")[0]["name"] == "测试服"
+            # Resource center v2 bridge: validation and resolver target guards need no network.
+            bad_type = request("resourceSearch", query="", type="bogus", gameVersion="1.21.1", loader="paper", providerId="all")
+            assert not bad_type["ok"] and "不支持的资源类型" in bad_type["error"], bad_type
+            bad_source = request("resourceSearch", query="", type="mod", gameVersion="1.21.1", loader="fabric", providerId="bogus")
+            assert not bad_source["ok"] and "不支持的资源来源" in bad_source["error"], bad_source
+            bad_detail = request("resourceDetail", projectId="fixture-project", providerId="bogus", type="mod")
+            assert not bad_detail["ok"] and "不支持的资源来源" in bad_detail["error"], bad_detail
+            cart_item = dict(projectId="fixture-project", providerId="modrinth", type="plugin",
+                             title="Fixture Plugin", summary="", author="", slug="fixture-plugin",
+                             iconUrl="", serverCompatible=True)
+            blocked = call("resourceResolve", gameVersion="", loader="", items=[cart_item])
+            assert blocked["blocked"] is True and blocked["entries"] == [], blocked
+            assert any(issue["severity"] == "BLOCKING" and "Minecraft 版本" in issue["message"]
+                       and issue["projectIds"] == ["fixture-project"] for issue in blocked["issues"]), blocked
+            blocked_loader = call("resourceResolve", gameVersion="1.21.1", loader="",
+                                  items=[dict(cart_item, type="mod")])
+            assert blocked_loader["blocked"] is True and blocked_loader["entries"] == [], blocked_loader
+            assert any(issue["severity"] == "BLOCKING" and "加载器" in issue["message"]
+                       for issue in blocked_loader["issues"]), blocked_loader
+            bad_install = request("resourceInstallResolved", id=7, gameVersion="1.21.1", loader="paper", items=[])
+            assert not bad_install["ok"] and "安装清单为空" in bad_install["error"], bad_install
+            bad_install_type = request("resourceInstallResolved", id=7, gameVersion="1.21.1", loader="paper",
+                                       items=[dict(projectId="fixture-project", versionId="v1", type="bogus", providerId="modrinth")])
+            assert not bad_install_type["ok"] and "不支持的资源类型" in bad_install_type["error"], bad_install_type
+            installed = call("resourceInstallResolved", id=7, gameVersion="1.21.1", loader="neoforge", items=[
+                dict(projectId="238222", versionId="9882346", type="mod", providerId="curseforge"),
+                dict(projectId="1689768", versionId="9882347", type="mod", providerId="curseforge"),
+            ])
+            assert installed["id"] == "fixture-install" and installed["status"] == "queued", installed
+            assert RESOURCE_INSTALL.wait(5), "resource install request did not reach the fixture daemon"
+            install_body = RESOURCE_INSTALL_BODY
+            assert install_body["instanceId"] == 7 and install_body["gameVersion"] == "1.21.1" and install_body["loader"] == "neoforge", install_body
+            assert install_body["items"] == [
+                dict(projectId="238222", versionId="9882346", type="mod", provider="curseforge"),
+                dict(projectId="1689768", versionId="9882347", type="mod", provider="curseforge"),
+            ], install_body
+            task = call("resourceTask", taskId="fixture-install")
+            assert task["status"] == "running" and task["progress"] == 40 and task["installedFiles"] == ["mods/fixture.jar"], task
+            call("resourceCancel", taskId="fixture-install")
+            assert RESOURCE_CANCEL.wait(5), "resource cancel request did not reach the fixture daemon"
             call("action", id=7, action="stop")
             assert ACTION.is_set()
             with tempfile.TemporaryDirectory() as directory:
@@ -365,7 +418,7 @@ def verify(library):
         finally:
             lib.rolithax_session_close(panel)
             server.shutdown()
-    print("Windows C ABI smoke passed (UTF-8, download, SignalR, Schema 1/3, host tasks, MCSL Future, redirect rejection)")
+    print("Windows C ABI smoke passed (UTF-8, download, SignalR, Schema 1/3, host tasks, resource center v2 bridge, MCSL Future, redirect rejection)")
 
 
 if __name__ == "__main__":

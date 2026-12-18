@@ -148,6 +148,14 @@ public sealed partial class MainWindow
     private void ShowUserShell(StackPanel body)
     {
         var node = active;
+        if (node is { Connection.IsThirdParty: true })
+        {
+            body.Children.Add(PageHeading("用户管理", "当前连接使用第三方面板，不提供账户管理。", null));
+            body.Children.Add(Card(Stack(
+                Secondary("MSLX、MCSManager 和 Pterodactyl 的账户与权限请在对应面板中管理。"),
+                Button("管理连接", () => Navigate("connections"), accent: true))));
+            return;
+        }
         body.Children.Add(PageHeading("用户管理", "在当前 Daemon 上管理账户和实例访问权限。",
             node is null ? null : Button("添加用户", () => RunAsync(() => EditUserAsync(node, null)), accent: true)));
         if (node is null)
@@ -160,11 +168,26 @@ public sealed partial class MainWindow
         picker.SelectionChanged += (_, _) =>
         {
             if (active is { } selected && selected != node)
-                _ = RunAsync(() => ShowUsersAsync(selected));
+                _ = LoadUsersAsync(selected);
         };
-        body.Children.Add(Card(AdaptivePair(picker, Button("刷新", () => RunAsync(() => ShowUsersAsync(node))), 480)));
+        body.Children.Add(Card(AdaptivePair(picker, Button("刷新", () => _ = LoadUsersAsync(node)), 480)));
         userResults = Section("Daemon 用户", Secondary("正在读取用户…"));
         body.Children.Add(Card(userResults));
+    }
+
+    private async Task LoadUsersAsync(Node node)
+    {
+        try
+        {
+            await ShowUsersAsync(node);
+        }
+        catch (Exception error)
+        {
+            if (closed || active != node || page != "users" || userResults is not { } target) return;
+            target.Children.Clear();
+            target.Children.Add(Secondary("读取用户失败：" + error.Message));
+            Notice(error.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task ShowUsersAsync(Node node)

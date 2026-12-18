@@ -2,6 +2,7 @@ package com.wludy.rolithax.launcher.desktop
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -29,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -63,10 +67,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.wludy.rolithax.launcher.shared.DaemonInstance
 import com.wludy.rolithax.launcher.shared.DaemonFile
+import com.wludy.rolithax.launcher.shared.DaemonResourceTask
 import com.wludy.rolithax.launcher.shared.DaemonUser
 import com.wludy.rolithax.launcher.shared.DaemonProfile
-import com.wludy.rolithax.launcher.shared.ModrinthProject
-import com.wludy.rolithax.launcher.shared.ModrinthVersion
+import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
+import com.wludy.rolithax.launcher.data.resources.ResourceIssue
+import com.wludy.rolithax.launcher.data.resources.ResourceProject
+import com.wludy.rolithax.launcher.shared.ResourceCenterV2Client
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -103,17 +110,100 @@ private fun DesktopApp(closeRequested: Boolean, onCancelClose: () -> Unit, onExi
     LaunchedEffect(controller) { controller.loadSaved() }
     val state = controller.state
     val unsaved = state.editingPath != null && state.fileContent != state.originalFileContent || state.settingsInstance != null && state.settingsText != state.originalSettingsText
+    var exitPrompt by remember { mutableStateOf(false) }
     LaunchedEffect(closeRequested, unsaved, state.transferring) {
-        if (closeRequested && !unsaved && !state.transferring) onExit()
+        if (!closeRequested) {
+            exitPrompt = false
+        } else if (!exitPrompt) {
+            if (!unsaved && !state.transferring) onExit() else exitPrompt = true
+        }
     }
-    if (closeRequested && (unsaved || state.transferring)) AlertDialog(
+    if (closeRequested && exitPrompt) AlertDialog(
         onDismissRequest = onCancelClose,
         title = { Text("退出 Rolithax？") },
-        text = { Text(if (state.transferring) "文件传输仍在进行，退出会中断传输。未保存的编辑也会丢失。" else "存在未保存的文件或实例配置，退出会丢失这些修改。") },
+        text = {
+            Text(
+                when {
+                    state.transferring -> "文件传输仍在进行，退出会中断传输。未保存的编辑也会丢失。"
+                    unsaved -> "存在未保存的文件或实例配置，退出会丢失这些修改。"
+                    else -> "文件传输已结束。确定仍要退出吗？"
+                },
+            )
+        },
         confirmButton = { WindowsTextButton(onClick = onExit) { Text("退出") } },
         dismissButton = { WindowsTextButton(onClick = onCancelClose) { Text("继续管理") } },
     )
-    DesktopContent(controller.state, controller::connect, controller::select, controller::remove, controller::refresh, controller::action, controller::browseFiles, controller::openFile, controller::editContent, controller::saveFile, controller::closeFiles, controller::closeEditor, controller::openConsole, controller::sendCommand, controller::closeConsole, controller::openDetails, controller::closeDetails, controller::deleteInstance, controller::openSettings, controller::editSettings, controller::saveSettings, controller::closeSettings, controller::openUsers, controller::createUser, controller::updateUser, controller::deleteUser, controller::closeUsers, controller::createInstance, controller::openPlugins, controller::changePlugin, controller::closePlugins, controller::openResources, controller::searchResources, controller::selectResource, controller::inspectResource, controller::refreshResourceTask, controller::closeResources, controller::cancelCreation, controller::closeCreation, controller::createAdvanced, controller::agreeEulaAndStart, controller::dismissEula, controller::installResourcePlan, controller::dismissResourcePlan, controller::cancelResourceTask, controller::uploadFile, controller::downloadFile, controller::cancelTransfer, controller::connectSaved, controller::removeSaved, controller::openCoreChooser, controller::chooseCore, controller::chooseCoreVersion, controller::chooseCoreBuild, controller::createOnline, controller::closeCoreChooser, controller::chooseCoreJava, controller::cleanupOrphan, controller::openProfile, controller::createDirectory, controller::renameRemoteFile, controller::deleteRemoteFile)
+    DesktopContent(
+        state = controller.state,
+        onConnect = controller::connect,
+        onSelect = controller::select,
+        onRemove = controller::remove,
+        onRefresh = controller::refresh,
+        onAction = controller::action,
+        onBrowseFiles = controller::browseFiles,
+        onOpenFile = controller::openFile,
+        onEditContent = controller::editContent,
+        onSaveFile = controller::saveFile,
+        onCloseFiles = controller::closeFiles,
+        onCloseEditor = controller::closeEditor,
+        onOpenConsole = controller::openConsole,
+        onSendCommand = controller::sendCommand,
+        onCloseConsole = controller::closeConsole,
+        onOpenDetails = controller::openDetails,
+        onCloseDetails = controller::closeDetails,
+        onDeleteInstance = controller::deleteInstance,
+        onOpenSettings = controller::openSettings,
+        onEditSettings = controller::editSettings,
+        onSaveSettings = controller::saveSettings,
+        onCloseSettings = controller::closeSettings,
+        onOpenUsers = controller::openUsers,
+        onCreateUser = controller::createUser,
+        onUpdateUser = controller::updateUser,
+        onDeleteUser = controller::deleteUser,
+        onCloseUsers = controller::closeUsers,
+        onCreateInstance = controller::createInstance,
+        onOpenPlugins = controller::openPlugins,
+        onChangePlugin = controller::changePlugin,
+        onClosePlugins = controller::closePlugins,
+        onOpenResources = controller::openResources,
+        onSearchResources = controller::searchResources,
+        onResourceQueryChange = controller::updateResourceQuery,
+        onResourceProviderChange = controller::updateResourceProvider,
+        onResourceTypeChange = controller::updateResourceType,
+        onResourceTargetChange = controller::updateResourceTarget,
+        onOpenResource = controller::openResource,
+        onCloseResource = controller::closeResource,
+        onAddToResourceCart = controller::addToResourceCart,
+        onRemoveFromResourceCart = controller::removeFromResourceCart,
+        onResolveResourceCart = controller::resolveResourceCart,
+        onConfirmResourceInstall = controller::confirmResourceInstall,
+        onDismissResourceResolution = controller::dismissResourceResolution,
+        onRefreshResourceTask = controller::refreshResourceTask,
+        onCloseResources = controller::closeResources,
+        onCancelCreation = controller::cancelCreation,
+        onCloseCreation = controller::closeCreation,
+        onCreateAdvanced = controller::createAdvanced,
+        onAgreeEula = controller::agreeEulaAndStart,
+        onDismissEula = controller::dismissEula,
+        onCancelResourceTask = controller::cancelResourceTask,
+        onUploadFile = controller::uploadFile,
+        onDownloadFile = controller::downloadFile,
+        onCancelTransfer = controller::cancelTransfer,
+        onConnectSaved = controller::connectSaved,
+        onRemoveSaved = controller::removeSaved,
+        onOpenCoreChooser = controller::openCoreChooser,
+        onChooseCore = controller::chooseCore,
+        onChooseCoreVersion = controller::chooseCoreVersion,
+        onChooseCoreBuild = controller::chooseCoreBuild,
+        onCreateOnline = controller::createOnline,
+        onCloseCoreChooser = controller::closeCoreChooser,
+        onChooseCoreJava = controller::chooseCoreJava,
+        onCleanupOrphan = controller::cleanupOrphan,
+        onOpenProfile = controller::openProfile,
+        onCreateDirectory = controller::createDirectory,
+        onRenameFile = controller::renameRemoteFile,
+        onDeleteFile = controller::deleteRemoteFile,
+    )
     controller.state.profile?.let { profile ->
         ProfileDialog(profile, controller.state.busy, controller.state.error, controller::saveProfile, controller::closeProfile)
     }
@@ -225,9 +315,18 @@ internal fun DesktopContent(
     onChangePlugin: (String, String) -> Unit,
     onClosePlugins: () -> Unit,
     onOpenResources: (DaemonInstance) -> Unit,
-    onSearchResources: (String, String, String, String) -> Unit,
-    onSelectResource: (ModrinthProject, String, String) -> Unit,
-    onInstallResource: (ModrinthVersion, String, String, String) -> Unit,
+    onSearchResources: (String, String, String, String, String) -> Unit,
+    onResourceQueryChange: (String) -> Unit,
+    onResourceProviderChange: (String) -> Unit,
+    onResourceTypeChange: (String) -> Unit,
+    onResourceTargetChange: (String, String) -> Unit,
+    onOpenResource: (ResourceProject) -> Unit,
+    onCloseResource: () -> Unit,
+    onAddToResourceCart: (ResourceProject) -> Unit,
+    onRemoveFromResourceCart: (ResourceProject) -> Unit,
+    onResolveResourceCart: () -> Unit,
+    onConfirmResourceInstall: () -> Unit,
+    onDismissResourceResolution: () -> Unit,
     onRefreshResourceTask: () -> Unit,
     onCloseResources: () -> Unit,
     onCancelCreation: () -> Unit,
@@ -235,8 +334,6 @@ internal fun DesktopContent(
     onCreateAdvanced: (String) -> Unit,
     onAgreeEula: () -> Unit,
     onDismissEula: () -> Unit,
-    onConfirmResourcePlan: () -> Unit,
-    onDismissResourcePlan: () -> Unit,
     onCancelResourceTask: () -> Unit,
     onUploadFile: (File) -> Unit,
     onDownloadFile: (DaemonFile, File) -> Unit,
@@ -282,6 +379,11 @@ internal fun DesktopContent(
     }
     fun navigate(action: () -> Unit) {
         if (state.busy || state.transferring) return
+        // 资源安装任务在后台由插件执行；离开页面前必须完成/取消，避免丢失任务状态与取消入口。
+        if (resourceTaskBlocksNavigation(state.resourceInstance != null, state.resourceTask?.status)) {
+            onCloseResources()
+            return
+        }
         if (dirty) pendingNavigation = { closePage(); action() } else { closePage(); action() }
     }
     fun openInstance(instance: DaemonInstance, page: String) = navigate {
@@ -382,7 +484,23 @@ internal fun DesktopContent(
             } else if (state.managingUsers) {
                 UserContent(state, onOpenUsers, onCreateUser, onUpdateUser, onDeleteUser)
             } else if (state.resourceInstance != null) {
-                ResourceContent(state, onSearchResources, onSelectResource, onInstallResource, onRefreshResourceTask, onConfirmResourcePlan, onDismissResourcePlan, onCancelResourceTask)
+                ResourceContent(
+                    state = state,
+                    onQueryChange = onResourceQueryChange,
+                    onProviderChange = onResourceProviderChange,
+                    onTypeChange = onResourceTypeChange,
+                    onTargetChange = onResourceTargetChange,
+                    onSearch = onSearchResources,
+                    onOpenResource = onOpenResource,
+                    onCloseResource = onCloseResource,
+                    onAddToCart = onAddToResourceCart,
+                    onRemoveFromCart = onRemoveFromResourceCart,
+                    onResolveCart = onResolveResourceCart,
+                    onConfirmInstall = onConfirmResourceInstall,
+                    onDismissResolution = onDismissResourceResolution,
+                    onRefreshTask = onRefreshResourceTask,
+                    onCancelTask = onCancelResourceTask,
+                )
             } else if (state.pluginsInstance != null) {
                 PluginsContent(state, onOpenPlugins, onChangePlugin)
             } else if (state.settingsInstance != null) {
@@ -799,66 +917,535 @@ private fun PluginsContent(state: DesktopState, onOpen: (DaemonInstance, String)
 @Composable
 private fun ResourceContent(
     state: DesktopState,
-    onSearch: (String, String, String, String) -> Unit,
-    onSelect: (ModrinthProject, String, String) -> Unit,
-    onInstall: (ModrinthVersion, String, String, String) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onProviderChange: (String) -> Unit,
+    onTypeChange: (String) -> Unit,
+    onTargetChange: (String, String) -> Unit,
+    onSearch: (String, String, String, String, String) -> Unit,
+    onOpenResource: (ResourceProject) -> Unit,
+    onCloseResource: () -> Unit,
+    onAddToCart: (ResourceProject) -> Unit,
+    onRemoveFromCart: (ResourceProject) -> Unit,
+    onResolveCart: () -> Unit,
+    onConfirmInstall: () -> Unit,
+    onDismissResolution: () -> Unit,
     onRefreshTask: () -> Unit,
-    onConfirmPlan: () -> Unit,
-    onDismissPlan: () -> Unit,
     onCancelTask: () -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var gameVersion by remember { mutableStateOf("") }
-    var loader by remember { mutableStateOf("") }
-    var plugin by remember { mutableStateOf(false) }
-    val type = if (plugin) "plugin" else "mod"
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(plugin, { plugin = it }, enabled = !state.busy && state.resourceProject == null)
-        Text(if (plugin) "插件" else "模组")
-        OutlinedTextField(query, { query = it }, label = { Text("搜索 Modrinth") }, singleLine = true, enabled = !state.busy, modifier = Modifier.weight(1f))
-        WindowsButton(onClick = { onSearch(query, type, gameVersion, loader) }, enabled = !state.busy) { Text("搜索") }
+    val task = state.resourceTask
+    val taskRunning = resourceTaskActive(task?.status)
+    val targetIssues = remember(state.resourceTargetVersion, state.resourceTargetLoader, state.resourceCart) {
+        resourceTargetBlockingIssues(state.resourceTargetVersion, state.resourceTargetLoader, state.resourceCart)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(gameVersion, { gameVersion = it }, label = { Text("游戏版本") }, singleLine = true, enabled = !state.busy && state.resourceProject == null, modifier = Modifier.weight(1f))
-        OutlinedTextField(loader, { loader = it }, label = { Text("加载器") }, singleLine = true, enabled = !state.busy && state.resourceProject == null, modifier = Modifier.weight(1f))
-    }
-    Text("安装前会检查依赖、所选版本间的冲突和现有文件名。已安装资源的跨项目冲突仍需人工确认。", style = MaterialTheme.typography.bodySmall)
-    state.resourceTask?.let { task ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("安装：" + task.status + " " + task.progress + "% " + task.message, modifier = Modifier.weight(1f))
-            WindowsOutlinedButton(onClick = onRefreshTask, enabled = !state.busy) { Text("刷新状态") }
-            WindowsOutlinedButton(onClick = onCancelTask, enabled = !state.busy && task.status.lowercase() !in setOf("completed", "failed", "cancelled")) { Text("取消安装") }
-        }
-    }
-    LazyColumn {
-        if (state.resourceProject == null) {
-            items(state.resourceProjects) { project ->
-                WindowsTextButton(onClick = { onSelect(project, gameVersion, loader) }, enabled = !state.busy) {
-                    Column { Text(project.title.ifBlank { project.id }); Text(project.description, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
+    val resolution = state.resourceResolution
+    val canInstall = !state.busy && !state.resourceResolving && !state.resourceInstalling && !taskRunning &&
+        resourceResolutionReady(resolution, targetIssues)
+    val targetLocked = state.busy || state.resourceSearching || state.resourceResolving || state.resourceInstalling || taskRunning
+    val cartMutationLocked = targetLocked || state.resourceDetailLoading
+    val detail = state.resourceProject
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ResourceTaskRow(task = task, busy = state.busy, onRefresh = onRefreshTask, onCancel = onCancelTask)
+        if (detail != null) {
+            ResourceDetailContent(
+                state = state,
+                project = detail,
+                targetIssues = targetIssues,
+                locked = targetLocked || state.resourceDetailLoading,
+                modifier = Modifier.weight(1f),
+                onBack = onCloseResource,
+                onRetry = { onOpenResource(detail) },
+                onAdd = onAddToCart,
+                onRemove = onRemoveFromCart,
+            )
         } else {
-            item { Text("版本：" + state.resourceProject.title.ifBlank { state.resourceProject.id }) }
-            if (state.resourceVersions.isEmpty() && !state.busy && state.error == null) item { Text("没有可安装的版本。") }
-            items(state.resourceVersions) { version ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(version.name.ifBlank { version.number }, modifier = Modifier.weight(1f))
-                    WindowsTextButton(onClick = { onInstall(version, type, gameVersion, loader) }, enabled = !state.busy && gameVersion.isNotBlank() && loader.isNotBlank()) { Text("检查依赖") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.resourceQuery,
+                    onValueChange = onQueryChange,
+                    label = { Text("搜索资源") },
+                    placeholder = { Text("例如：锂、LuckPerms、JEI") },
+                    singleLine = true,
+                    enabled = !state.busy && !state.resourceSearching,
+                    modifier = Modifier.weight(1.6f),
+                )
+                ResourceDropdown(
+                    label = "来源",
+                    valueLabel = resourceProviderLabel(state.resourceProviderId),
+                    options = listOf(
+                        ResourceCenterV2Client.PROVIDER_ALL to "全部来源",
+                        ResourceCenterV2Client.PROVIDER_MODRINTH to "Modrinth",
+                        ResourceCenterV2Client.PROVIDER_CURSEFORGE to "CurseForge",
+                    ),
+                    enabled = !state.busy && !state.resourceSearching,
+                    onSelect = onProviderChange,
+                    modifier = Modifier.weight(0.9f),
+                )
+                val typeOptions = RESOURCE_TYPES
+                    .filter { state.resourceProviderId != ResourceCenterV2Client.PROVIDER_CURSEFORGE || it == "mod" }
+                    .map { it to resourceTypeLabel(it) }
+                ResourceDropdown(
+                    label = "类型",
+                    valueLabel = resourceTypeLabel(state.resourceType),
+                    options = typeOptions,
+                    enabled = !state.busy && !state.resourceSearching,
+                    onSelect = onTypeChange,
+                    modifier = Modifier.weight(0.7f),
+                )
+                WindowsButton(
+                    onClick = {
+                        onSearch(
+                            state.resourceQuery,
+                            state.resourceType,
+                            state.resourceTargetVersion,
+                            state.resourceTargetLoader,
+                            state.resourceProviderId,
+                        )
+                    },
+                    enabled = !state.busy && !state.resourceSearching,
+                ) { Text(if (state.resourceSearching) "搜索中…" else "搜索") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.resourceTargetVersion,
+                    onValueChange = { onTargetChange(it, state.resourceTargetLoader) },
+                    label = { Text("目标 Minecraft 版本") },
+                    placeholder = { Text("例如 1.21.1") },
+                    singleLine = true,
+                    enabled = !targetLocked,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = state.resourceTargetLoader,
+                    onValueChange = { onTargetChange(state.resourceTargetVersion, it) },
+                    label = { Text("加载器") },
+                    placeholder = { Text("例如 fabric / paper / vanilla") },
+                    singleLine = true,
+                    enabled = !targetLocked,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("从实例核心预填，可修改", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                "点击资源进入详情，无需选择版本；安装前自动解析兼容版本、依赖与冲突。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("安装清单 (${state.resourceCart.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (state.resourceCart.isNotEmpty()) {
+                    Text(
+                        "目标：" + state.resourceTargetVersion.trim().ifBlank { "未填写版本" } + " · " + state.resourceTargetLoader.trim().ifBlank { "未填写加载器" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                WindowsOutlinedButton(
+                    onClick = onResolveCart,
+                    enabled = state.resourceCart.isNotEmpty() && !state.busy && !state.resourceResolving && !state.resourceInstalling && !taskRunning,
+                ) { Text(if (state.resourceResolving) "解析中…" else "自动解析") }
+                if (resolution != null) {
+                    WindowsButton(
+                        onClick = onConfirmInstall,
+                        enabled = canInstall,
+                    ) { Text(if (state.resourceInstalling) "提交中…" else "确认安装") }
+                    WindowsTextButton(
+                        onClick = onDismissResolution,
+                        enabled = !state.busy && !state.resourceResolving && !state.resourceInstalling,
+                    ) { Text("取消") }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.resourceCart.isNotEmpty() || resolution != null || state.resourceResolving || state.resourceInstalling) {
+                        item(key = "resource-cart") {
+                            ResourceCartPanel(state = state, locked = cartMutationLocked, onRemove = onRemoveFromCart)
+                        }
+                    }
+                    item(key = "resource-list-header") {
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (state.resourceHasSearched) "搜索结果 (${state.resourceProjects.size})" else "资源列表",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("来源：Modrinth / CurseForge · 仅显示服务端可用项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (!state.resourceHasSearched && !state.resourceSearching && state.resourceProjects.isEmpty()) {
+                        item(key = "resource-hint") {
+                            Text(
+                                "输入关键词并点击“搜索”浏览资源；也可以留空关键词直接浏览当前目标版本与加载器下的资源。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else if (state.resourceHasSearched && state.resourceProjects.isEmpty() && !state.resourceSearching && state.error == null) {
+                        item(key = "resource-empty") {
+                            Text(
+                                "没有找到匹配的资源，请调整关键词、来源、类型或目标版本后重试。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(state.resourceProjects, key = { resourceProjectKey(it) + ":" + it.type }) { project ->
+                        ResourceProjectCard(
+                            project = project,
+                            inCart = cartContainsResource(state.resourceCart, project),
+                            enabled = !state.busy && !state.resourceSearching && !state.resourceDetailLoading,
+                            onClick = { onOpenResource(project) },
+                        )
+                    }
                 }
             }
         }
     }
-    state.resourcePlan?.let { plan ->
-        AlertDialog(
-            onDismissRequest = onDismissPlan,
-            title = { Text("确认安装清单") },
-            text = { Column {
-                Text("以下资源及必需依赖将安装到当前实例：")
-                plan.entries.forEach { Text("• " + it.project.title.ifBlank { it.project.id } + "  " + it.version.number) }
-                Text("已有资源的跨项目冲突无法自动识别，请确认服务器环境兼容。", color = MaterialTheme.colorScheme.error)
-            } },
-            confirmButton = { WindowsTextButton(onClick = onConfirmPlan, enabled = !state.busy) { Text("确认安装") } },
-            dismissButton = { WindowsTextButton(onClick = onDismissPlan) { Text("取消") } },
+}
+
+@Composable
+private fun ResourceTaskRow(task: DaemonResourceTask?, busy: Boolean, onRefresh: () -> Unit, onCancel: () -> Unit) {
+    if (task == null) return
+    val active = resourceTaskActive(task.status)
+    val progress = task.progress.coerceIn(0, 100)
+    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "安装任务：${resourceTaskStatusLabel(task.status)} $progress%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                WindowsOutlinedButton(onClick = onRefresh, enabled = !busy) { Text("刷新状态") }
+                WindowsOutlinedButton(onClick = onCancel, enabled = !busy && active) { Text("取消安装") }
+            }
+            if (active || progress > 0) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                )
+            }
+            if (task.message.isNotBlank()) {
+                Text(task.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (task.installedFiles.isNotEmpty()) {
+                Text("已安装文件：${task.installedFiles.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResourceCartPanel(state: DesktopState, locked: Boolean, onRemove: (ResourceProject) -> Unit) {
+    val resolution = state.resourceResolution
+    val resolvedByKey = resolution?.entries.orEmpty().associateBy { resourceEntryKey(it) }
+    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (state.resourceResolving) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("正在自动解析兼容版本、依赖与冲突…", style = MaterialTheme.typography.bodyMedium)
+                }
+            } else if (state.resourceInstalling) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("正在提交安装任务…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (state.resourceCart.isNotEmpty()) {
+                Text(
+                    if (resolution == null) "待自动解析的清单" else "自动选择的版本（根资源）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                state.resourceCart.forEach { project ->
+                    val entry = resolvedByKey[resourceProjectKey(project)]
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(project.name.ifBlank { project.id }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                buildString {
+                                    append(resourceProviderLabel(project.providerId))
+                                    append(" · ")
+                                    append(resourceTypeLabel(project.type))
+                                    append(" · ")
+                                    append(
+                                        when {
+                                            entry != null -> "版本 ${resourceVersionLabel(entry)}"
+                                            resolution == null -> "版本待自动解析"
+                                            else -> "未解析"
+                                        },
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        WindowsTextButton(onClick = { onRemove(project) }, enabled = !locked) { Text("移除") }
+                    }
+                }
+            }
+            if (resolution != null) {
+                val autoAdded = resolutionAutoAddedEntries(state.resourceCart, resolution)
+                if (autoAdded.isNotEmpty()) {
+                    Text("自动补齐的必需依赖 (${autoAdded.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    autoAdded.forEach { entry -> ResolvedEntryRow(entry) }
+                }
+                if (resolution.issues.isNotEmpty()) {
+                    Text("解析说明", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    resolution.issues.forEach { issue -> ResourceIssueRow(issue) }
+                }
+                when {
+                    resolution.blocked -> Text(
+                        "解析被阻断，无法安装；请根据以上说明调整清单或目标后重新自动解析。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    resolution.entries.isEmpty() -> Text(
+                        "没有可安装的兼容版本，请查看清单说明。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    else -> Text(
+                        "以上版本及必需依赖将安装到当前实例；已安装资源的跨项目冲突可能仍需人工确认。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (state.resourceCart.isNotEmpty() && !state.resourceResolving && !state.resourceInstalling) {
+                Text(
+                    "点击“自动解析”，将按目标实例自动选择兼容版本、补齐必需依赖并检查冲突。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResolvedEntryRow(entry: ResourceCartEntry) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(entry.project.name.ifBlank { entry.project.id }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(
+                "自动补齐依赖 · ${resourceProviderLabel(entry.providerId)} · ${resourceTypeLabel(entry.project.type)} · 版本 ${resourceVersionLabel(entry)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResourceIssueRow(issue: ResourceIssue) {
+    val color = run {
+        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        when (issue.severity) {
+            ResourceIssue.Severity.BLOCKING -> MaterialTheme.colorScheme.error
+            ResourceIssue.Severity.WARNING -> if (dark) Color(0xFFFFB74D) else Color(0xFF9A5B00)
+            ResourceIssue.Severity.INFO -> MaterialTheme.colorScheme.primary
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+        Surface(color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(4.dp)) {
+            Text(
+                issue.severity.name,
+                style = MaterialTheme.typography.labelSmall,
+                color = color,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Text(issue.message, style = MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ResourceProjectCard(project: ResourceProject, inCart: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        project.name.ifBlank { project.id },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ResourceTag(resourceProviderLabel(project.providerId))
+                    ResourceTag(resourceTypeLabel(project.type))
+                    if (inCart) ResourceTag("已在清单", prominent = true)
+                }
+                Text(
+                    buildString {
+                        val author = project.author.trim()
+                        if (author.isNotEmpty()) append("作者：").append(author).append(" · ")
+                        append(resourceProviderLabel(project.providerId))
+                        if (project.downloads > 0) append(" · 下载 ").append(project.downloads)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    project.summary.ifBlank { "该来源未提供摘要。" },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text("查看详情 ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun ResourceDetailContent(
+    state: DesktopState,
+    project: ResourceProject,
+    targetIssues: List<ResourceIssue>,
+    locked: Boolean,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onAdd: (ResourceProject) -> Unit,
+    onRemove: (ResourceProject) -> Unit,
+) {
+    val inCart = cartContainsResource(state.resourceCart, project)
+    val description = resourceDescriptionText(project.description)
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WindowsOutlinedButton(onClick = onBack, enabled = !state.busy) { Text("← 返回资源列表") }
+            Spacer(Modifier.weight(1f))
+            if (inCart) {
+                WindowsOutlinedButton(onClick = { onRemove(project) }, enabled = !locked) { Text("从安装清单移除") }
+            } else {
+                WindowsButton(onClick = { onAdd(project) }, enabled = !locked) { Text("加入安装清单") }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                project.name.ifBlank { project.id },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            ResourceTag(resourceProviderLabel(project.providerId), prominent = true)
+            ResourceTag(resourceTypeLabel(project.type))
+        }
+        Text(
+            buildString {
+                if (project.author.isNotBlank()) append("作者：").append(project.author).append(" · ")
+                append("来源：").append(resourceProviderLabel(project.providerId))
+                append(" · 类型：").append(resourceTypeLabel(project.type))
+                if (project.loaders.isNotEmpty()) append(" · 支持加载器：").append(project.loaders.joinToString(" / "))
+                if (project.gameVersions.isNotEmpty()) {
+                    append(" · 游戏版本：").append(project.gameVersions.take(6).joinToString(", "))
+                    if (project.gameVersions.size > 6) append("…")
+                }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (project.summary.isNotBlank()) Text(project.summary, style = MaterialTheme.typography.bodyLarge)
+        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "安装目标：" + (state.resourceInstance?.name ?: "实例 ${state.resourceInstance?.id ?: ""}"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Minecraft " + state.resourceTargetVersion.trim().ifBlank { "未填写" } + " · 加载器 " + state.resourceTargetLoader.trim().ifBlank { "未填写" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (targetIssues.isNotEmpty()) {
+                    Text(targetIssues.joinToString(" ") { it.message }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Text(
+                    "无需选择版本：加入安装清单后点击“自动解析”，按目标实例自动选择兼容版本、补齐必需依赖并检查冲突。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (inCart) {
+            Text("已在安装清单中；版本将在“自动解析”时统一确定，解析完成后再确认安装。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+        Text("资源介绍", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        when {
+            state.resourceDetailLoading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("正在加载资源详情…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            state.resourceDetailError != null -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.resourceDetailError, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                WindowsOutlinedButton(onClick = onRetry, enabled = !state.busy) { Text("重试加载详情") }
+            }
+            description.isBlank() -> Text(
+                "该来源没有提供更多介绍。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            else -> SelectionContainer {
+                Text(description, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResourceDropdown(
+    label: String,
+    valueLabel: String,
+    options: List<Pair<String, String>>,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        WindowsOutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text("$label：$valueLabel", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(" ▾")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                    enabled = enabled,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResourceTag(text: String, prominent: Boolean = false) {
+    Surface(
+        color = if (prominent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(4.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (prominent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1,
         )
     }
 }

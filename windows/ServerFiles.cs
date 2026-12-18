@@ -228,16 +228,37 @@ public sealed partial class MainWindow
         var general = Button("编辑配置", () => RunAsync(async () =>
         {
             var form = new ScrollViewer { Content = fields, MaxHeight = 420 };
-            if (!await ConfirmAsync("编辑实例配置", form, "保存"))
+            JsonObject BuildDraft()
+            {
+                var draft = (JsonObject)values.DeepClone();
+                foreach (var action in collect) action(draft);
+                return draft;
+            }
+            string? ValidateDraft()
+            {
+                try
+                {
+                    var draft = BuildDraft();
+                    if (draft["minM"] is JsonValue minimumValue && draft["maxM"] is JsonValue maximumValue &&
+                        minimumValue.TryGetValue<int>(out var minValue) && maximumValue.TryGetValue<int>(out var maxValue))
+                    {
+                        if (minValue < 0 || maxValue < 0) return "内存须为非负整数。";
+                        if (minValue > maxValue) return "最小内存不能大于最大内存。";
+                    }
+                    return null;
+                }
+                catch (DaemonException error)
+                {
+                    return error.Message;
+                }
+            }
+            if (!await ConfirmAsync("编辑实例配置", form, "保存", validate: ValidateDraft))
             {
                 form.Content = null;
                 return;
             }
             form.Content = null;
-            var draft = (JsonObject)values.DeepClone();
-            foreach (var action in collect)
-                action(draft);
-            await SaveSettingsAsync(node, server, draft);
+            await SaveSettingsAsync(node, server, BuildDraft());
         }), accent: true);
         general.IsEnabled = fields.Children.Count > 0;
         var minimum = settings.Field("minM").StringValue("—");

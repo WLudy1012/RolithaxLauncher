@@ -1,5 +1,7 @@
 package com.wludy.rolithax.launcher.shared
 
+import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
+import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.shared.console.ConsolePanelSnapshot
 import com.wludy.rolithax.launcher.shared.console.ConsolePluginCompiler
 import com.wludy.rolithax.launcher.shared.console.ConsolePluginException
@@ -45,7 +47,7 @@ internal class WindowsDaemonSession(
     private val monitor = DaemonSystemMonitor(endpoint, apiKey, http, allowHttp)
     private val creation = DaemonCreationProgress(endpoint, apiKey, http, allowHttp)
     private val publicHttp = lazy { HttpClient(WinHttp) { followRedirects = false } }
-    private val modrinth = lazy { ModrinthClient(publicHttp.value) }
+    private val resourceCenter = lazy { ResourceCenterV2Client(publicHttp.value) }
     private val scopeJob = SupervisorJob()
     private val scope = CoroutineScope(scopeJob + Dispatchers.Default)
     private val streams = Mutex()
@@ -67,7 +69,7 @@ internal class WindowsDaemonSession(
         }
         client.close()
         http.close()
-        if (modrinth.isInitialized()) modrinth.value.close()
+        if (resourceCenter.isInitialized()) resourceCenter.value.close()
         if (publicHttp.isInitialized()) publicHttp.value.close()
     }
 
@@ -155,26 +157,19 @@ internal class WindowsDaemonSession(
             "updateProfile" -> updateSelfWithMessage(args)?.let(::JsonPrimitive)
             "pluginsMods" -> json.encodeToJsonElement(listPluginsMods(args.id, args.requiredString("mode")))
             "setPluginsMods" -> setPluginsMods(args.id, args.requiredString("mode"), args.requiredString("action"), args.strings("targets")).let { null }
-            "resourceSearch" -> JsonArray(modrinth.value.search(
-                args.string("query").orEmpty(), args.requiredString("type"), args.string("gameVersion").orEmpty(), args.string("loader").orEmpty(),
-            ).map { project ->
-                buildJsonObject {
-                    put("id", project.id)
-                    put("title", project.title)
-                    put("description", project.description)
-                    put("author", project.author)
-                }
-            })
-            "resourceVersions" -> JsonArray(modrinth.value.versions(
-                args.requiredString("projectId"), args.requiredString("gameVersion"), args.requiredString("loader"),
-            ).map { version ->
-                buildJsonObject {
-                    put("id", version.id)
-                    put("name", version.name)
-                    put("number", version.number)
-                }
-            })
-            "resourceInstall" -> json.encodeToJsonElement(installModrinthResource(args))
+            "resourceSearch" -> JsonArray(resourceCenter.value.search(
+                query = args.string("query").orEmpty().trim(),
+                type = args.requiredString("type"),
+                gameVersion = args.string("gameVersion").orEmpty().trim(),
+                loader = args.string("loader").orEmpty().trim(),
+                providerId = args.string("providerId").orEmpty().trim().ifEmpty { ResourceCenterV2Client.PROVIDER_ALL },
+                limit = args.number("limit")?.toInt()?.coerceIn(1, 100) ?: 30,
+                serverOnly = args.flag("serverOnly"),
+            ).map { it.resourceJson(includeFullDescription = false) })
+            "resourceDetail" -> resourceCenter.value.detail(args.projectPlaceholder())
+                .resourceJson(includeFullDescription = true)
+            "resourceResolve" -> resolveResources(args)
+            "resourceInstallResolved" -> json.encodeToJsonElement(installResolvedResources(args))
             "resourceTask" -> json.encodeToJsonElement(resourceTask(args.requiredString("taskId")))
             "resourceCancel" -> cancelResourceTask(args.requiredString("taskId")).let { null }
             "pair" -> DaemonClient(endpoint, "", http, endpoint.startsWith("http://", true)).let { anonymous ->
@@ -190,18 +185,64 @@ internal class WindowsDaemonSession(
         }
     }
 
-    private suspend fun installModrinthResource(args: JsonObject): DaemonResourceTask {
-        val projectId = args.requiredString("projectId")
-        val versionId = args.requiredString("versionId")
-        val type = args.requiredString("type")
-        val gameVersion = args.requiredString("gameVersion")
-        val loader = args.requiredString("loader")
-        val provider = modrinth.value
-        val version = provider.versions(projectId, gameVersion, loader).firstOrNull { it.id == versionId }
-            ?: throw DaemonException("未找到与实例兼容的资源版本")
-        val plan = provider.planInstall(ModrinthProject(projectId = projectId), version, type, gameVersion, loader)
-        val items = plan.entries.map { DaemonResourceInstallItem(it.project.id, it.version.id, it.type) }
-        return client.installResources(args.id, gameVersion, loader, items)
+    private suspend fun resolveResources(args: JsonObject): JsonElement {
+        val entries = args.objects("items").map { item ->
+            val provider = item.string("providerId").orEmpty().trim().lowercase()
+                .ifEmpty { ResourceCenterV2Client.PROVIDER_MODRINTH }
+            val project = item.projectPlaceholder(requireType = true)
+            ResourceCartEntry(project, ResourceCenterV2Client.autoVersion(), provider)
+        }
+        val resolution = resourceCenter.value.resolve(
+            entries,
+            args.string("gameVersion").orEmpty().trim(),
+            args.string("loader").orEmpty().trim(),
+        )
+        return buildJsonObject {
+            put("blocked", resolution.blocked)
+            put("entries", JsonArray(resolution.entries.map { entry ->
+                buildJsonObject {
+                    put("projectId", entry.project.id)
+                    put("projectName", entry.project.name)
+                    put("type", entry.project.type)
+                    put("providerId", entry.providerId)
+                    put("versionId", entry.version.id)
+                    put("versionName", entry.version.name)
+                    put("versionNumber", entry.version.number)
+                }
+            }))
+            put("issues", JsonArray(resolution.issues.map { issue ->
+                buildJsonObject {
+                    put("severity", issue.severity.name)
+                    put("message", issue.message)
+                    put("projectIds", JsonArray(issue.projectIds.map(::JsonPrimitive)))
+                }
+            }))
+        }
+    }
+
+    private suspend fun installResolvedResources(args: JsonObject): DaemonResourceTask {
+        val items = args.objects("items").map { item ->
+            val provider = item.string("providerId").orEmpty().trim().lowercase()
+                .ifEmpty { ResourceCenterV2Client.PROVIDER_MODRINTH }
+            require(provider == ResourceCenterV2Client.PROVIDER_MODRINTH || provider == ResourceCenterV2Client.PROVIDER_CURSEFORGE) {
+                "不支持的资源来源：$provider"
+            }
+            val type = item.requiredString("type")
+            require(type in setOf("mod", "plugin", "modpack", "datapack")) { "不支持的资源类型：$type" }
+            DaemonResourceInstallItem(
+                projectId = item.requiredString("projectId"),
+                versionId = item.requiredString("versionId"),
+                type = type,
+                provider = provider,
+            )
+        }
+        require(items.isNotEmpty()) { "安装清单为空" }
+        return client.installResources(
+            args.id,
+            args.requiredString("gameVersion").trim(),
+            args.string("loader").orEmpty().trim(),
+            items,
+        )
     }
 
     private suspend fun startConsole(id: Long) = streams.withLock {
@@ -440,6 +481,62 @@ private val JsonObject.id: Long get() = requireNotNull(number("id")?.takeIf { it
 private fun JsonObject.strings(key: String): List<String> = Json.decodeFromJsonElement(get(key) ?: JsonArray(emptyList()))
 private fun JsonObject.pluginSource(): ConsolePluginSource =
     Json.decodeFromJsonElement(get("source") ?: throw IllegalArgumentException("缺少控制台插件内容"))
+private fun JsonObject.objects(key: String): List<JsonObject> =
+    (get(key) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+private fun JsonObject.stringList(key: String): List<String> =
+    (get(key) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }.orEmpty()
+
+private fun JsonObject.projectPlaceholder(requireType: Boolean = false): ResourceProject {
+    val id = requiredString("projectId")
+    val provider = string("providerId").orEmpty().trim().lowercase()
+        .ifEmpty { ResourceCenterV2Client.PROVIDER_MODRINTH }
+    val type = string("typeHint")?.trim()?.takeIf { it.isNotBlank() }
+        ?: string("type")?.trim()?.takeIf { it.isNotBlank() }
+        ?: if (requireType) throw IllegalArgumentException("缺少参数 type") else "mod"
+    return ResourceProject(
+        id = id,
+        name = string("title")?.takeIf { it.isNotBlank() }
+            ?: string("name")?.takeIf { it.isNotBlank() } ?: id,
+        summary = string("summary")?.takeIf { it.isNotBlank() }
+            ?: string("description").orEmpty(),
+        author = string("author").orEmpty(),
+        iconUrl = string("iconUrl")?.takeIf { it.isNotBlank() },
+        downloads = number("downloads") ?: 0L,
+        updatedAt = string("updatedAt").orEmpty(),
+        type = type,
+        loaders = stringList("loaders"),
+        gameVersions = stringList("gameVersions"),
+        serverCompatible = if (containsKey("serverCompatible")) flag("serverCompatible") else true,
+        clientCompatible = if (containsKey("clientCompatible")) flag("clientCompatible") else true,
+        providerId = provider,
+        slug = string("slug")?.takeIf { it.isNotBlank() },
+        description = string("description")?.takeIf { it.isNotBlank() },
+    )
+}
+
+private fun ResourceProject.resourceJson(includeFullDescription: Boolean): JsonObject = buildJsonObject {
+    val descriptionText = if (includeFullDescription) {
+        description?.takeIf { it.isNotBlank() } ?: summary
+    } else {
+        summary
+    }
+    put("id", id)
+    put("title", name)
+    put("name", name)
+    put("description", descriptionText)
+    put("summary", summary)
+    put("author", author)
+    put("iconUrl", iconUrl ?: "")
+    put("downloads", downloads)
+    put("updatedAt", updatedAt)
+    put("providerId", providerId.orEmpty())
+    put("slug", slug.orEmpty())
+    put("type", type)
+    put("loaders", JsonArray(loaders.map(::JsonPrimitive)))
+    put("gameVersions", JsonArray(gameVersions.map(::JsonPrimitive)))
+    put("serverCompatible", serverCompatible)
+    put("clientCompatible", clientCompatible)
+}
 
 private fun validateMemory(settings: JsonObject) {
     fun memory(key: String): Int? {

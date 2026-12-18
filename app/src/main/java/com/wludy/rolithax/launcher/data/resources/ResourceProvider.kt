@@ -18,14 +18,43 @@ interface ResourceProvider {
     suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage
     suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion>
     suspend fun project(projectId: String): ResourceProject?
+    /** 可选类型上下文（mod/plugin/...）；多类型项目详情解析时优先采用。 */
+    suspend fun project(projectId: String, typeHint: String?): ResourceProject? = project(projectId)
     suspend fun projectIdForVersion(versionId: String): String?
 }
 
-class ModrinthResourceProvider(private val api: ModrinthApi) : ResourceProvider {
+internal class ModrinthResourceProvider(
+    private val api: ModrinthApi,
+    private val mirror: ModrinthApi? = null,
+    private val translator: ResourceTranslator = NoopResourceTranslator,
+) : ResourceProvider {
     override val id = "modrinth"
 
     override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage {
-        val response = api.search(
+        return try {
+            searchOnce(api, filter, limit, offset, etag)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (first: Throwable) {
+            val fallback = mirror ?: throw first
+            try {
+                searchOnce(fallback, filter, limit, offset, null)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (second: Throwable) {
+                throw IllegalStateException("Modrinth 官方与镜像均不可用：${second.message ?: first.message ?: "请求失败"}", second)
+            }
+        }
+    }
+
+    private suspend fun searchOnce(
+        source: ModrinthApi,
+        filter: ResourceFilter,
+        limit: Int,
+        offset: Int,
+        etag: String?,
+    ): ResourceSearchPage {
+        val response = source.search(
             query = filter.query,
             limit = limit,
             offset = offset,
@@ -36,10 +65,17 @@ class ModrinthResourceProvider(private val api: ModrinthApi) : ResourceProvider 
         if (!response.isSuccessful) throw HttpException(response)
         val body = response.body() ?: throw IllegalStateException("Modrinth 响应为空")
         val hits = body.getAsJsonArray("hits") ?: JsonArray()
+        var projects = hits.mapNotNull { hit ->
+            runCatching { parseProject(hit.asJsonObject, filter.type, "modrinth") }.getOrNull()?.takeIf { it.id.isNotBlank() }
+        }.filter { matchesSearchFilter(it, filter) }
+        if (projects.isNotEmpty()) {
+            val translations = runCatching { translator.translateModrinth(projects.map { it.id }) }.getOrDefault(emptyMap())
+            projects = projects.map { project ->
+                translations[project.id]?.takeIf(String::isNotBlank)?.let { project.copy(summary = it) } ?: project
+            }
+        }
         return ResourceSearchPage(
-            projects = hits.mapNotNull { hit ->
-                runCatching { parseProject(hit.asJsonObject, filter.type) }.getOrNull()?.takeIf { it.id.isNotBlank() }
-            },
+            projects = projects,
             totalHits = body.get("total_hits")?.asInt ?: 0,
             resultCount = hits.size(),
             etag = response.headers()["ETag"],
@@ -47,6 +83,12 @@ class ModrinthResourceProvider(private val api: ModrinthApi) : ResourceProvider 
     }
 
     override suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion> {
+        return withMirror { source -> versionsOnce(source, projectId, filter) }
+            .filter(filter::matchesVersion)
+            .distinctBy { it.id }
+    }
+
+    private suspend fun versionsOnce(api: ModrinthApi, projectId: String, filter: ResourceFilter): List<ResourceVersion> {
         val loaders = resourceSearchLoaders(filter.type, filter.loader)
         val loaderFields = JsonObject().apply {
             if (filter.gameVersion.isNotBlank()) add("game_versions", listOf(filter.gameVersion).toJsonArray())
@@ -58,20 +100,54 @@ class ModrinthResourceProvider(private val api: ModrinthApi) : ResourceProvider 
             loaders = loaders.takeIf { filter.type != "modpack" && it.isNotEmpty() }?.toJsonArray()?.toString(),
         )
         if (!response.isSuccessful) throw HttpException(response)
-        return response.body().orEmpty().mapNotNull { parseVersion(it, filter.type) }.filter(filter::matchesVersion)
+        return response.body().orEmpty().mapNotNull { parseVersion(it, filter.type) }
     }
 
-    override suspend fun project(projectId: String): ResourceProject? {
-        val response = api.project(projectId)
-        if (!response.isSuccessful) throw HttpException(response)
-        return response.body()?.let { parseProject(it, "mod") }
+    override suspend fun project(projectId: String): ResourceProject? = project(projectId, null)
+
+    override suspend fun project(projectId: String, typeHint: String?): ResourceProject? {
+        val project = withMirror { source ->
+            val response = source.project(projectId)
+            if (!response.isSuccessful) throw HttpException(response)
+            response.body()?.let { parseProject(it, typeHint.orEmpty(), "modrinth", includeDescription = true) }
+        } ?: return null
+        val translations = runCatching { translator.translateModrinth(listOf(project.id)) }.getOrDefault(emptyMap())
+        val translated = translations[project.id]?.takeIf(String::isNotBlank) ?: return project
+        return project.copy(summary = translated)
     }
 
     override suspend fun projectIdForVersion(versionId: String): String? {
-        val response = api.version(versionId)
-        if (!response.isSuccessful) throw HttpException(response)
-        return response.body()?.get("project_id").stringOrNull()
+        return withMirror { source ->
+            val response = source.version(versionId)
+            if (!response.isSuccessful) throw HttpException(response)
+            response.body()?.get("project_id").stringOrNull()
+        }
     }
+
+    private suspend fun <T> withMirror(call: suspend (ModrinthApi) -> T): T {
+        try {
+            return call(api)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (first: Throwable) {
+            val fallback = mirror ?: throw first
+            try {
+                return call(fallback)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (second: Throwable) {
+                throw IllegalStateException("Modrinth 官方与镜像均不可用：${second.message ?: first.message ?: "请求失败"}", second)
+            }
+        }
+    }
+}
+
+private fun matchesSearchFilter(project: ResourceProject, filter: ResourceFilter): Boolean {
+    if (filter.type != project.type) return false
+    if (filter.gameVersion.isNotBlank() && project.gameVersions.isNotEmpty() && filter.gameVersion !in project.gameVersions) return false
+    val accepted = resourceSearchLoaders(filter.type, filter.loader)
+    if (accepted.isNotEmpty() && project.loaders.isNotEmpty() && project.loaders.none { it.lowercase() in accepted }) return false
+    return true
 }
 
 private fun parseVersion(json: JsonObject, type: String): ResourceVersion? {
@@ -115,6 +191,8 @@ private fun parseVersion(json: JsonObject, type: String): ResourceVersion? {
         files = files,
         dependencies = dependencies,
         serverCompatible = json.supportsServer(),
+        publishedAt = json.get("date_published").stringOrNull(),
+        releaseType = json.get("version_type").stringOrNull(),
     )
 }
 
@@ -130,30 +208,76 @@ internal fun searchFacets(filter: ResourceFilter): String {
     return facets.toString()
 }
 
-private fun parseProject(json: JsonObject, fallbackType: String): ResourceProject {
+private fun parseProject(
+    json: JsonObject,
+    fallbackType: String,
+    providerId: String,
+    includeDescription: Boolean = false,
+): ResourceProject {
     val env = json.loaderValues("environment")
     val clientSide = json.get("client_side").asStringValues()
     val projectTypes = json.getAsJsonArray("project_types").asStringValues()
-    val projectType = fallbackType.takeIf { it in projectTypes }
-        ?: projectTypes.firstOrNull()
-        ?: json.get("project_type").stringOrNull()
-        ?: fallbackType
+        .ifEmpty { json.getAsJsonArray("all_project_types").asStringValues() }
+        .ifEmpty { listOfNotNull(json.get("project_type").stringOrNull()) }
+    val rawLoaders = json.resourceLoaders(if ("modpack" in projectTypes) "modpack" else "mod").ifEmpty {
+        json.getAsJsonArray("categories").asStringValues().filter { it.lowercase() in KNOWN_PROJECT_LOADERS }
+    }
+    val hasModLoader = rawLoaders.any { it.lowercase() in MOD_PROJECT_LOADERS }
+    val hasPluginLoader = rawLoaders.any { it.lowercase() in PLUGIN_PROJECT_LOADERS }
+    val inferredType = when {
+        projectTypes.size == 1 -> projectTypes.first()
+        projectTypes.containsAll(listOf("mod", "plugin")) && hasPluginLoader && !hasModLoader -> "plugin"
+        projectTypes.containsAll(listOf("mod", "plugin")) && hasModLoader && !hasPluginLoader -> "mod"
+        else -> null
+    }
+    val requestedType = fallbackType.takeIf { it in projectTypes }
+    val projectType = requestedType ?: inferredType ?: projectTypes.firstOrNull() ?: fallbackType
+    val directLoaders = json.resourceLoaders(projectType)
+    val inferredLoaders = json.getAsJsonArray("categories").asStringValues()
+        .filter { it.lowercase() in KNOWN_PROJECT_LOADERS }
+    val loaders = directLoaders.ifEmpty { inferredLoaders }.distinct()
+    val gameVersions = json.loaderValues("game_versions").ifEmpty { json.getAsJsonArray("versions").asStringValues() }
+    val rawSummary = json.get("summary").stringOrNull()
+    val rawDescription = json.get("description").stringOrNull()
+    val body = json.get("body").stringOrNull()
+    val summary = rawSummary ?: rawDescription.orEmpty()
+    val description = if (includeDescription) {
+        // v2 详情：body=长文、description=简介；v3 详情：description=长文、summary=简介、无 body。
+        val detailed = body?.takeIf(String::isNotBlank)
+            ?: rawSummary?.let { rawDescription?.takeIf(String::isNotBlank) }
+        detailed?.trim()?.takeIf(String::isNotBlank)?.take(MAX_DESCRIPTION_CHARS)
+    } else null
     return ResourceProject(
         id = json.get("project_id").stringOrNull() ?: json.get("id").stringOrNull().orEmpty(),
         name = json.get("name").stringOrNull() ?: json.get("title").stringOrNull().orEmpty(),
-        summary = json.get("summary").stringOrNull() ?: json.get("description").stringOrNull().orEmpty(),
+        summary = summary,
         author = json.get("author").stringOrNull().orEmpty(),
         iconUrl = json.get("icon_url").stringOrNull(),
         downloads = json.get("downloads")?.asLong ?: 0,
         updatedAt = json.get("date_modified").stringOrNull().orEmpty(),
         type = projectType,
-        loaders = json.resourceLoaders(projectType),
-        gameVersions = json.loaderValues("game_versions"),
+        loaders = loaders,
+        gameVersions = gameVersions,
         serverCompatible = json.supportsServer(),
         clientCompatible = !env.allWhenPresent { it in SERVER_ONLY_ENVIRONMENTS } &&
             !clientSide.allWhenPresent { it == "unsupported" },
+        providerId = providerId,
+        slug = json.get("slug").stringOrNull(),
+        description = description,
     )
 }
+
+private const val MAX_DESCRIPTION_CHARS = 60_000
+private val MOD_PROJECT_LOADERS = setOf(
+    "fabric", "forge", "neoforge", "quilt", "liteloader", "rift", "babric", "legacy-fabric", "ornithe",
+)
+private val PLUGIN_PROJECT_LOADERS = setOf(
+    "bukkit", "folia", "sponge", "velocity", "bungeecord", "paper", "purpur", "spigot", "waterfall",
+)
+private val KNOWN_PROJECT_LOADERS = setOf(
+    "fabric", "forge", "neoforge", "quilt", "liteloader", "rift", "babric", "legacy-fabric", "ornithe",
+    "bukkit", "folia", "sponge", "velocity", "bungeecord", "paper", "purpur", "spigot", "waterfall",
+)
 
 private val CLIENT_ONLY_ENVIRONMENTS = setOf("client_only", "singleplayer_only")
 private val SERVER_ONLY_ENVIRONMENTS = setOf("server_only", "dedicated_server_only")

@@ -494,6 +494,13 @@ private fun SelfEditorDialog(
                     Checkbox(resetApiKey, { resetApiKey = it })
                     Text("重置 API Key")
                 }
+                if (resetApiKey) {
+                    Text(
+                        "重置后当前 API Key 立即失效，使用它的外部连接需要重新配置。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
         confirmButton = {
@@ -551,6 +558,13 @@ private fun AdminEditorDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(resetApiKey, { resetApiKey = it })
                         Text("重置 API Key")
+                    }
+                    if (resetApiKey) {
+                        Text(
+                            "重置后当前 API Key 立即失效，使用它的外部连接需要重新配置。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
                 if (resources.isNotEmpty() && role != "admin") {

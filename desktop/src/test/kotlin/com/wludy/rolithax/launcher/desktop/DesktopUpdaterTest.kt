@@ -93,4 +93,32 @@ class DesktopUpdaterTest {
         assertFalse(DesktopUpdater.isNewerVersion("1.9.2", "1.9.2"))
         assertTrue(DesktopUpdater.isNewerVersion("1.9.2.1", "1.9.2"))
     }
+
+    @Test
+    fun forceAndBetaCurrentVersionsAreNormalizedForComparison() {
+        assertEquals("1.9.2", DesktopUpdater.normalizeCurrentVersion("1.9.2-Force"))
+        assertEquals("1.9.2", DesktopUpdater.normalizeCurrentVersion("1.9.2"))
+        assertEquals("1.9.3", DesktopUpdater.normalizeCurrentVersion("1.9.3-Beta"))
+        assertEquals("1.9.2.1", DesktopUpdater.normalizeCurrentVersion("1.9.2.1"))
+        assertEquals("0.0.0", DesktopUpdater.normalizeCurrentVersion("dev"))
+        assertFalse(DesktopUpdater.isNewerVersion("1.9.2", DesktopUpdater.normalizeCurrentVersion("1.9.2-Force")))
+    }
+
+    @Test
+    fun downloadUrisMustUseTrustedHttpsHosts() {
+        assertTrue(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://github.com/a/b")))
+        assertTrue(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://release-assets.githubusercontent.com/a")))
+        assertTrue(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://asset.cnb.cool/a")))
+        assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("http://github.com/a")))
+        assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://evil.example/a")))
+        assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://evilcnb.cool/a")))
+        assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://github.com:8443/a")))
+        assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://api.github.com/a")))
+        assertTrue(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://api.github.com/a"), metadata = true))
+    }
+
+    @Test
+    fun unsafeTagIsRejected() {
+        assertNull(DesktopUpdater.parseRelease(release(tag = "v1.9.2/../../evil")))
+    }
 }

@@ -40,11 +40,11 @@ The Android APK is signed with v2 and v3. The app can install its own updates. S
 | Platform | Current scope | Validation boundary |
 | --- | --- | --- |
 | Android | Remote management, local hosting and Resource Center | Existing capabilities remain; some remote calls now use the shared layer |
-| [Windows](windows/README.md) | Multiple Daemons, instance control, console, files, settings, plugins and users | x64 with a C ABI to the Kotlin/Native client |
-| [Linux](desktop/README.md) | Multiple Daemons, instance control, console, files, settings, resources and users | x64 with Compose Desktop |
+| [Windows](windows/README.md) | Multiple Daemons, instance control, console, files, settings, plugins, Resource Center and users | x64 with a C ABI to the Kotlin/Native client |
+| [Linux](desktop/README.md) | Multiple Daemons, instance control, console, files, settings, Resource Center and users | x64 with Compose Desktop |
 | [HarmonyOS NEXT](harmony/README.md) | Saved Daemons, instance search and control, console and files | Native ARM64 project. HAP packaging and device testing are pending |
 
-The Windows workspace takes layout cues from MSLX and uses an independent WinUI 3 implementation. The feature list below primarily describes Android.
+The Windows workspace takes layout cues from MSLX and uses an independent WinUI 3 implementation. The feature list below primarily describes Android; Resource Center also covers remote instances on Windows and Linux.
 
 Desktop development packages are available from successful [desktop CI runs](https://github.com/WLudy1012/RolithaxLauncher/actions/workflows/desktop.yml).
 
@@ -64,8 +64,8 @@ Desktop development packages are available from successful [desktop CI runs](htt
 
 **Create and Resource Center**
 - The creation wizard covers basics, server core, Java environment, resources and confirmation, with an online core catalog, remote download, local upload and modpacks.
-- Resource Center lists Modrinth mods, plugins, modpacks and data packs. Filters can follow the target instance or use a game version and loader you choose. Dependencies and conflicts are checked before installation.
-- Under **Resource Center → Resource source → CurseForge**, enter your own official API key to browse mods and install them on local instances. Remote Daemons can install Modrinth resources directly through the Rolithax plugin. [Resource Center notes](develop/agent/resource-center.md)
+- Resource Center integrates Modrinth (mods, plugins, modpacks, data packs) and CurseForge (mods) on Android (local and remote), Windows and Linux remote instances (remote CurseForge requires Rolithax Daemon plugin v1.4.0+), with **All Sources** searching both in parallel and deduplicating by slug. Modrinth uses its official API first and falls back to the MCIM mirror; CurseForge uses the MSLAPI public token through the MCIM mirror with official fallback. Downloads prefer MCIM/MSLMC mirrors and then the original CDN, validating host, hash and length for every candidate.
+- Click a resource to open its detail page; versions are not chosen manually. Android, Windows and Linux share the same resolution rules: before unified installation, compatible versions are resolved automatically, required dependencies are added, incompatibilities and file conflicts are detected with backtracking, and unresolved conflicts stop installation with an explanation. [Resource Center notes](develop/agent/resource-center.md)
 
 **Local hosting**
 - Run a Minecraft Java server on the phone without a Daemon, Termux or proot. See [Local hosting](#local-hosting).

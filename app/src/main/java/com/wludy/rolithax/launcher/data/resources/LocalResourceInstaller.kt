@@ -6,8 +6,8 @@ import com.wludy.rolithax.launcher.data.ServerRef
 import com.wludy.rolithax.launcher.data.localengine.LocalDownloader
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
 import com.wludy.rolithax.launcher.data.localengine.LocalServerRuntime
+import kotlinx.coroutines.CancellationException
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
 
@@ -35,8 +35,7 @@ class LocalResourceInstaller {
             for (entry in entries) {
                 val file = entry.version.files.firstOrNull { it.primary } ?: entry.version.files.first()
                 val staged = File(stage, "package-$itemIndex")
-                requireAllowedUrl(file.url)
-                download(file, staged, ALLOWED_HOSTS, maxBytes = if (entry.project.type == "modpack") MAX_MODPACK_ARCHIVE_BYTES else null) { progress ->
+                download(file, staged, maxBytes = if (entry.project.type == "modpack") MAX_MODPACK_ARCHIVE_BYTES else null) { progress ->
                     onProgress(((itemIndex + progress) / entries.size).coerceIn(0f, 1f), "下载 ${entry.project.name}")
                 }
                 require(file.size <= 0 || staged.length() == file.size) { "${entry.project.name} 文件长度校验失败" }
@@ -64,7 +63,6 @@ class LocalResourceInstaller {
     private suspend fun download(
         file: ResourceFile,
         target: File,
-        allowedHosts: Set<String>,
         maxBytes: Long? = null,
         onProgress: (Float) -> Unit = {},
     ) {
@@ -73,7 +71,61 @@ class LocalResourceInstaller {
             if (it.size == 2) it[0].uppercase().replace("SHA", "SHA-") to it[1]
             else "SHA-512" to it.first()
         }
-        LocalDownloader.downloadVerified(file.url, target, hash, algorithm, onProgress, allowedHosts, maxBytes)
+        downloadWithFallback(
+            candidates = ResourceMirrors.resourceDownloadUrls(file.url, fileName = file.filename),
+            target = target,
+            hash = hash,
+            algorithm = algorithm,
+            label = file.filename.ifBlank { "资源文件" },
+            expectedSize = file.size,
+            maxBytes = maxBytes,
+            onProgress = onProgress,
+        )
+    }
+
+    /**
+     * 按候选顺序逐个尝试镜像/原件：每个候选独立校验主机白名单，流式下载后必须同时通过摘要与
+     * 期望长度校验才算成功；全部失败时抛出带文件名和最后原因的清晰错误（不回显 URL 查询串）。
+     */
+    private suspend fun downloadWithFallback(
+        candidates: List<String>,
+        target: File,
+        hash: String,
+        algorithm: String,
+        label: String,
+        expectedSize: Long = 0,
+        maxBytes: Long? = null,
+        onProgress: (Float) -> Unit = {},
+    ) {
+        val urls = candidates.distinct()
+        require(urls.isNotEmpty()) { "资源文件缺少下载地址：$label" }
+        var lastError: Throwable? = null
+        urls.forEachIndexed { index, url ->
+            try {
+                requireAllowedUrl(url)
+                LocalDownloader.downloadVerified(
+                    url,
+                    target,
+                    hash,
+                    algorithm,
+                    onProgress,
+                    allowedHosts = ResourceMirrors.ALLOWED_RESOURCE_DOWNLOAD_HOSTS,
+                    maxBytes = maxBytes,
+                )
+                require(expectedSize <= 0 || target.length() == expectedSize) { "文件长度校验失败" }
+                return
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                lastError = error
+                target.delete()
+                if (index < urls.lastIndex) onProgress(0f)
+            }
+        }
+        throw IllegalStateException(
+            "下载失败：$label（已尝试 ${urls.size} 个来源，最后原因：${lastError?.message?.takeIf(String::isNotBlank) ?: "未知错误"}）",
+            lastError,
+        )
     }
 
     private fun destination(type: String, filename: String, entry: ResourceCartEntry, root: File): String {
@@ -81,14 +133,9 @@ class LocalResourceInstaller {
         return when (type) {
             "mod" -> "mods/$leaf"
             "plugin" -> "plugins/$leaf"
-            "datapack" -> "${safeRelative(entry.project.type.let { worldName(root) })}/datapacks/$leaf"
+            "datapack" -> "${safeRelative(resolveDatapackWorldName(root))}/datapacks/$leaf"
             else -> throw IllegalArgumentException("暂不支持安装资源类型：$type")
         }
-    }
-
-    private fun worldName(root: File): String {
-        val meta = com.wludy.rolithax.launcher.data.localengine.ServerFiles.readMeta(root)
-        return safeRelative(meta?.levelName?.ifBlank { "world" } ?: "world")
     }
 
     private suspend fun expandModpack(archive: File, stage: File, output: MutableList<PendingFile>) {
@@ -101,7 +148,6 @@ class LocalResourceInstaller {
             manifest.files.forEachIndexed { fileIndex, item ->
                 if (item.env?.server == "unsupported") return@forEachIndexed
                 require(item.downloads.isNotEmpty()) { "整合包文件缺少下载地址：${item.path}" }
-                requireAllowedUrl(item.downloads.first())
                 val relative = safeRelative(item.path)
                 val staged = File(stage, "pack-file-$fileIndex")
                 val (algorithm, hash) = item.hashes.entries.firstOrNull { it.key in SUPPORTED_HASHES }
@@ -110,12 +156,16 @@ class LocalResourceInstaller {
                 val remainingBytes = MAX_PACK_BYTES - unpacked
                 require(item.fileSize <= 0 || item.fileSize <= remainingBytes) { "整合包总数据超出限制" }
                 val downloadLimit = item.fileSize.takeIf { it > 0 } ?: remainingBytes
-                LocalDownloader.downloadVerified(
-                    item.downloads.first(),
-                    staged,
-                    hash,
-                    algorithm,
-                    allowedHosts = ALLOWED_HOSTS,
+                val candidates = item.downloads.flatMap { url ->
+                    ResourceMirrors.resourceDownloadUrls(url)
+                }.distinct()
+                downloadWithFallback(
+                    candidates = candidates,
+                    target = staged,
+                    hash = hash,
+                    algorithm = algorithm,
+                    label = item.path,
+                    expectedSize = item.fileSize,
                     maxBytes = downloadLimit,
                 )
                 require(item.fileSize <= 0 || staged.length() == item.fileSize) { "整合包文件长度不符：${item.path}" }
@@ -205,8 +255,7 @@ class LocalResourceInstaller {
     }
 
     private fun requireAllowedUrl(value: String) {
-        val uri = android.net.Uri.parse(value)
-        require(uri.scheme == "https" && uri.userInfo == null && uri.host in ALLOWED_HOSTS) { "资源下载域名不受支持" }
+        require(ResourceMirrors.isAllowedDownloadUrl(value)) { "资源下载域名不受支持" }
     }
 
     private fun algorithmFor(name: String): String = when (name.lowercase()) {
@@ -229,7 +278,6 @@ class LocalResourceInstaller {
     private data class PackEnvironment(val server: String? = null)
 
     companion object {
-        private val ALLOWED_HOSTS = setOf("cdn.modrinth.com", "cdn.modrinth.net") + CURSEFORGE_DOWNLOAD_HOSTS
         private val SUPPORTED_HASHES = setOf("sha512", "sha256", "sha1")
         private const val MAX_PACK_ENTRIES = 10_000
         private const val MAX_PACK_BYTES = 4L * 1024 * 1024 * 1024
@@ -238,4 +286,28 @@ class LocalResourceInstaller {
         private const val MAX_OVERRIDE_FILE_BYTES = 512L * 1024 * 1024
         private const val MAX_OVERRIDE_TOTAL_BYTES = 1024L * 1024 * 1024
     }
+}
+
+/**
+ * 数据包目标世界：以实例根目录实际 server.properties 的 level-name 为准（应用内编辑器可修改），
+ * 缺失/空白时回退 instance.json 的 levelName，最后回退 world。避免把数据包装进旧默认 world。
+ */
+internal fun resolveDatapackWorldName(root: File): String {
+    val configured = runCatching {
+        val properties = File(root, "server.properties")
+        if (!properties.isFile) return@runCatching null
+        properties.readLines().asSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .mapNotNull { line ->
+                val separator = line.indexOf('=')
+                if (separator <= 0) null else line.substring(0, separator).trim() to line.substring(separator + 1).trim()
+            }
+            .firstOrNull { it.first == "level-name" }
+            ?.second
+            ?.takeIf(String::isNotBlank)
+    }.getOrNull()
+    if (configured != null) return configured
+    val meta = runCatching { com.wludy.rolithax.launcher.data.localengine.ServerFiles.readMeta(root) }.getOrNull()
+    return meta?.levelName?.trim()?.takeIf(String::isNotBlank) ?: "world"
 }
