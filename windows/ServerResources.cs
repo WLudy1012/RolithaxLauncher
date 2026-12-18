@@ -759,8 +759,10 @@ public sealed partial class MainWindow
         var task = await CallAsync(node, "resourceTask", new { taskId });
         if (revision != state.TaskRevision)
             return;
+        var previousFinished = ResourceState.Finished(state.Task);
         state.Task = task;
-        if (task.Field("status").StringValue() == "completed" && (state.Cart.Count > 0 || state.Resolution is not null))
+        var status = task.Field("status").StringValue();
+        if (status == "completed" && (state.Cart.Count > 0 || state.Resolution is not null))
         {
             // 安装完成后清空清单与旧解析结果，避免重复提交同一安装；任务记录保留供查看。
             state.Cart.Clear();
@@ -771,6 +773,22 @@ public sealed partial class MainWindow
                 Notice("安装完成，安装清单已清空。", InfoBarSeverity.Success);
                 return;
             }
+        }
+        if (ResourceState.Finished(task))
+        {
+            // failed/cancelled 也要重绘：否则按 running 构建的禁用按钮会停留在锁定状态，无法重试/修改清单。
+            if (IsResourceViewActive(node, server))
+            {
+                ShowResources(node, server);
+                if (!previousFinished)
+                {
+                    if (status == "failed")
+                        Notice("资源安装失败，请查看任务原因后重试。", InfoBarSeverity.Error);
+                    else if (status == "cancelled")
+                        Notice("资源安装任务已取消。", InfoBarSeverity.Informational);
+                }
+            }
+            return;
         }
         if (IsResourceViewActive(node, server))
             resourceTaskView?.Invoke(state.Task);
