@@ -168,11 +168,26 @@ public sealed partial class MainWindow
         picker.SelectionChanged += (_, _) =>
         {
             if (active is { } selected && selected != node)
-                _ = RunAsync(() => ShowUsersAsync(selected));
+                _ = LoadUsersAsync(selected);
         };
-        body.Children.Add(Card(AdaptivePair(picker, Button("刷新", () => RunAsync(() => ShowUsersAsync(node))), 480)));
+        body.Children.Add(Card(AdaptivePair(picker, Button("刷新", () => _ = LoadUsersAsync(node)), 480)));
         userResults = Section("Daemon 用户", Secondary("正在读取用户…"));
         body.Children.Add(Card(userResults));
+    }
+
+    private async Task LoadUsersAsync(Node node)
+    {
+        try
+        {
+            await ShowUsersAsync(node);
+        }
+        catch (Exception error)
+        {
+            if (closed || active != node || page != "users" || userResults is not { } target) return;
+            target.Children.Clear();
+            target.Children.Add(Secondary("读取用户失败：" + error.Message));
+            Notice(error.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task ShowUsersAsync(Node node)

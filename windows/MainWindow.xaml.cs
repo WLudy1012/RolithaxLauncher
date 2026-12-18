@@ -156,7 +156,7 @@ public sealed partial class MainWindow : Window
         page = target;
         Render(animate: true);
         if (page == "users" && active is { Connection.IsThirdParty: false } node)
-            _ = RunAsync(() => ShowUsersAsync(node));
+            _ = LoadUsersAsync(node);
     }
 
     private void Navigate(string target)
