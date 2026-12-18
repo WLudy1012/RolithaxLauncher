@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.PowerManager
 import com.wludy.rolithax.launcher.data.AppLogger
 import com.wludy.rolithax.launcher.localengine.NativeVm
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,6 +32,19 @@ data class LocalConsoleOutput(
     val directory: String = "",
     val generation: Long = 0,
     val lines: List<LocalConsoleLine> = emptyList(),
+)
+
+/**
+ * 启动过程中与 Android 服务、唤醒锁、引擎构造相关的动作。
+ * 抽成可注入环境后，状态机可以在 JVM 单测里用假引擎覆盖取消/异常/成功路径。
+ */
+internal class LocalServerEnvironment(
+    val engineFactory: () -> LocalEngine,
+    val startForeground: () -> Unit = {},
+    val stopForeground: () -> Unit = {},
+    val acquireWakeLock: () -> Unit = {},
+    val releaseWakeLock: () -> Unit = {},
+    val refreshJvmState: () -> Unit = {},
 )
 
 object LocalServerRuntime {
@@ -62,6 +76,13 @@ object LocalServerRuntime {
 
     @Volatile
     private var engine: LocalEngine? = null
+
+    /** 当前控制台日志所属引擎：启动失败清空 engine 后仍需继续收集失败原因日志。 */
+    @Volatile
+    private var logsOwner: LocalEngine? = null
+
+    /** 控制台输出对应的实例目录；启动失败清理 currentDirName 后仍要保留在正确目录下。 */
+    private var outputDirectory: String = ""
 
     @Volatile
     private var appContext: Context? = null
@@ -121,7 +142,7 @@ object LocalServerRuntime {
             delay(40)
             synchronized(lifecycleLock) {
                 publishJob = null
-                _consoleOutput.value = LocalConsoleOutput(currentDirName, generation, lines.toList())
+                _consoleOutput.value = LocalConsoleOutput(outputDirectory, generation, lines.toList())
             }
         }
     }
@@ -133,7 +154,8 @@ object LocalServerRuntime {
         lineId = 0L
         lines.clear()
         characters = 0
-        _consoleOutput.value = LocalConsoleOutput(currentDirName, generation)
+        outputDirectory = currentDirName
+        _consoleOutput.value = LocalConsoleOutput(outputDirectory, generation)
         initialLogs.forEach { appendLocked(it, system = true) }
     }
 
@@ -160,6 +182,52 @@ object LocalServerRuntime {
         useExec: Boolean = false,
         initialLogs: List<String> = emptyList(),
     ): Result<Unit> {
+        val app = context.applicationContext
+        appContext = app
+        val environment = LocalServerEnvironment(
+            engineFactory = {
+                // 引擎选择：增强模式开启且 Shizuku 已授权 → exec 子进程；否则回退进程内 JVM 基线
+                val exec = useExec && ShizukuController.isReady()
+                if (exec) {
+                    ShizukuShellEngine(
+                        context = app,
+                        runtime = runtime,
+                        dirName = workDir.name,
+                        localInstanceDir = workDir,
+                        minMemM = minMemM,
+                        maxMemM = maxMemM,
+                        extraArgs = extraArgs,
+                        useSerialGc = useSerialGc,
+                    )
+                } else {
+                    InProcessJvmEngine(
+                        jreHome = jreHome,
+                        serverJar = serverJar,
+                        workDir = workDir,
+                        minMemM = minMemM,
+                        maxMemM = maxMemM,
+                        extraArgs = extraArgs,
+                        useSerialGc = useSerialGc,
+                        runtime = runtime,
+                    )
+                }
+            },
+            startForeground = { LocalServerService.start(app) },
+            stopForeground = { LocalServerService.stop(app) },
+            acquireWakeLock = { this@LocalServerRuntime.acquireWakeLock(app) },
+            releaseWakeLock = { this@LocalServerRuntime.releaseWakeLock() },
+            refreshJvmState = { this@LocalServerRuntime.refreshJvmState() },
+        )
+        return startWithEnvironment(workDir, serverName, keepAlive, initialLogs, environment)
+    }
+
+    internal suspend fun startWithEnvironment(
+        workDir: File,
+        serverName: String,
+        keepAlive: Boolean,
+        initialLogs: List<String>,
+        environment: LocalServerEnvironment,
+    ): Result<Unit> {
         val reserved = synchronized(lifecycleLock) {
             if (startingDirName.isNotEmpty() || _running.value || engine?.running?.value == true) {
                 false
@@ -171,36 +239,13 @@ object LocalServerRuntime {
         if (!reserved) return Result.failure(IllegalStateException("已有本地实例正在启动或运行"))
         return try {
             startMutex.withLock {
-                runCatching {
-                    val app = context.applicationContext
-                    appContext = app
-                    // 引擎选择：增强模式开启且 Shizuku 已授权 → exec 子进程；否则回退进程内 JVM 基线
-                    val exec = useExec && ShizukuController.isReady()
-                    val chosen: LocalEngine = if (exec) {
-                        ShizukuShellEngine(
-                            context = app,
-                            runtime = runtime,
-                            dirName = workDir.name,
-                            localInstanceDir = workDir,
-                            minMemM = minMemM,
-                            maxMemM = maxMemM,
-                            extraArgs = extraArgs,
-                            useSerialGc = useSerialGc,
-                        )
-                    } else {
-                        InProcessJvmEngine(
-                            jreHome = jreHome,
-                            serverJar = serverJar,
-                            workDir = workDir,
-                            minMemM = minMemM,
-                            maxMemM = maxMemM,
-                            extraArgs = extraArgs,
-                            useSerialGc = useSerialGc,
-                            runtime = runtime,
-                        )
-                    }
+                var active: LocalEngine? = null
+                try {
+                    val chosen = environment.engineFactory()
+                    active = chosen
                     synchronized(lifecycleLock) {
-                        engine?.closeLogs()
+                        logsOwner?.closeLogs()
+                        logsOwner = chosen
                         engine = chosen
                         currentServerName = serverName
                         currentDirName = workDir.name
@@ -209,7 +254,7 @@ object LocalServerRuntime {
                         engineLogsJob = scope.launch {
                             chosen.logs.collect { line ->
                                 synchronized(lifecycleLock) {
-                                    if (engine === chosen) appendLocked(line.text, line.system)
+                                    if (logsOwner === chosen) appendLocked(line.text, line.system)
                                 }
                             }
                         }
@@ -217,10 +262,10 @@ object LocalServerRuntime {
                     chosen.onExit = { code ->
                         synchronized(lifecycleLock) {
                             if (engine === chosen) {
-                                refreshJvmState()
-                                releaseWakeLock()
+                                runCatching { environment.refreshJvmState() }
+                                runCatching { environment.releaseWakeLock() }
                                 AppLogger.i("LocalEngine", "服务端退出 rc=$code（${chosen.kind}），停止前台服务")
-                                if (keepAlive) runCatching { LocalServerService.stop(app) }
+                                if (keepAlive) runCatching { environment.stopForeground() }
                                 _running.value = false
                             }
                         }
@@ -230,25 +275,67 @@ object LocalServerRuntime {
                     // 会与尾部的 start 竞态（两次调用跨线程，AMS 侧顺序无保证），触发
                     // ForegroundServiceDidNotStartInTimeException 直接打崩 App。
                     if (keepAlive) {
-                        runCatching { LocalServerService.start(app) }
+                        runCatching { environment.startForeground() }
                             .onFailure { AppLogger.w("LocalEngine", "启动前台服务失败（不影响服务端运行）", it) }
-                        acquireWakeLock(app)
+                        runCatching { environment.acquireWakeLock() }
+                            .onFailure { AppLogger.w("LocalEngine", "申请 CPU 唤醒锁失败", it) }
                     }
                     val ok = withContext(Dispatchers.IO) { chosen.start() }
                     if (!ok) {
-                        releaseWakeLock()
-                        if (keepAlive) runCatching { LocalServerService.stop(app) }
-                        throw IllegalStateException("启动失败，详见日志")
+                        cleanupFailedStart(chosen, keepAlive, environment)
+                        return@withLock Result.failure(IllegalStateException("启动失败，详见日志"))
                     }
-                    _running.value = chosen.running.value
-                    _startedOnce.value = true
-                    refreshJvmState()
-            }
+                    markStarted(chosen, environment)
+                    Result.success(Unit)
+                } catch (cancelled: CancellationException) {
+                    active?.let { chosen ->
+                        if (chosen.running.value) {
+                            // 阻塞式引擎启动在取消生效前已经真正跑起来：如实记录运行态，
+                            // 保留前台服务/唤醒锁，避免出现“后台在跑但运行时显示未启动”的幽灵状态。
+                            markStarted(chosen, environment)
+                        } else {
+                            cleanupFailedStart(chosen, keepAlive, environment)
+                        }
+                    }
+                    throw cancelled
+                } catch (error: Throwable) {
+                    active?.let { cleanupFailedStart(it, keepAlive, environment) }
+                    Result.failure(error)
+                }
             }
         } finally {
             synchronized(lifecycleLock) {
                 if (startingDirName == workDir.name) startingDirName = ""
             }
+        }
+    }
+
+    /** 启动真正成功（或取消前引擎已运行）：发布运行态与启动成功标记。 */
+    private fun markStarted(chosen: LocalEngine, environment: LocalServerEnvironment) {
+        _running.value = chosen.running.value
+        _startedOnce.value = true
+        runCatching { environment.refreshJvmState() }
+    }
+
+    /** 启动失败/异常/尚未起进程即取消：清理引擎与路由态，释放前台服务与唤醒锁，同时保留失败日志。 */
+    private fun cleanupFailedStart(
+        chosen: LocalEngine,
+        keepAlive: Boolean,
+        environment: LocalServerEnvironment,
+    ) {
+        synchronized(lifecycleLock) {
+            if (engine === chosen) {
+                engine = null
+                currentDirName = ""
+                currentServerName = ""
+            }
+            _running.value = false
+        }
+        if (chosen.running.value) runCatching { chosen.stop() }
+        runCatching { chosen.closeLogs() }
+        if (keepAlive) {
+            runCatching { environment.releaseWakeLock() }
+            runCatching { environment.stopForeground() }
         }
     }
 
