@@ -27,6 +27,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -535,7 +536,8 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
         val task = daemon.installResources(request).getOrThrow()
         if (!currentCoroutineContext().isActive) {
             // 取消发生在“创建任务”请求尚未返回的窗口：拿到 taskId 后补发取消，避免服务端继续安装。
-            runCatching { daemon.cancelResourceInstall(task.id) }
+            // 此时协程已取消，必须在 NonCancellable 中发起请求，否则网络调用会被立即短路。
+            withContext(NonCancellable) { runCatching { daemon.cancelResourceInstall(task.id) } }
             currentCoroutineContext().ensureActive()
         }
         remoteInstall = daemon to task.id

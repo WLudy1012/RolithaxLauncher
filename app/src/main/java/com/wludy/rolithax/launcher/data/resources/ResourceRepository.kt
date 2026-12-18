@@ -365,7 +365,7 @@ private fun ResourceItemEntity.toDomain() = ResourceProject(
     providerId = this.providerId,
     slug = this.slug,
 )
-private fun ResourceVersion.toEntity(gson: Gson, projectId: String) = ResourceVersionEntity(
+private fun ResourceVersion.toEntity(gson: Gson, projectId: String) = ResourceVersionEntity(
     projectId = projectId,
     id = id,
     name = name,
