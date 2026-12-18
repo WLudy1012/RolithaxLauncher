@@ -511,7 +511,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
             resourceInstance = instance,
             resourceQuery = "",
             resourceProviderId = ResourceCenterV2Client.PROVIDER_ALL,
-            resourceType = "mod",
+            resourceType = defaultResourceTypeForLoader(target.loader),
             resourceTargetVersion = target.gameVersion,
             resourceTargetLoader = target.loader,
             resourceProjects = emptyList(),
@@ -921,6 +921,10 @@ internal class DesktopController(private val scope: CoroutineScope) {
 
     fun closeResources() {
         if (state.busy) return
+        if (resourceTaskBlocksNavigation(state.resourceInstance != null, state.resourceTask?.status)) {
+            state = state.copy(notice = "资源安装任务仍在进行，请等待完成或取消后再离开资源中心。", error = null)
+            return
+        }
         resourceDetailRequest++
         resourceDetailJob?.cancel()
         resourceTaskPollJob?.cancel()

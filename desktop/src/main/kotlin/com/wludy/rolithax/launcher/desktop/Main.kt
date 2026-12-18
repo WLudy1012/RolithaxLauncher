@@ -379,6 +379,11 @@ internal fun DesktopContent(
     }
     fun navigate(action: () -> Unit) {
         if (state.busy || state.transferring) return
+        // 资源安装任务在后台由插件执行；离开页面前必须完成/取消，避免丢失任务状态与取消入口。
+        if (resourceTaskBlocksNavigation(state.resourceInstance != null, state.resourceTask?.status)) {
+            onCloseResources()
+            return
+        }
         if (dirty) pendingNavigation = { closePage(); action() } else { closePage(); action() }
     }
     fun openInstance(instance: DaemonInstance, page: String) = navigate {

@@ -12,14 +12,14 @@
 - **聚合去重**：默认来源为“全部来源”，并行获取 Modrinth 与 CurseForge 首批结果，按 `slug`（缺省时按规范化名称）去重，再交替合并排序；用户也可单独选择 Modrinth 或 CurseForge。聚合窗口一次取首批（每来源最多 30 项），避免两套独立游标分页错位。
 - **下载镜像**：Android 本机安装器与 Rolithax Daemon 插件都按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（Modrinth `/resources/modrinth/...`、CurseForge `/resources/curseforge/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。整合包清单中的每个 `downloads` 候选都会逐一尝试，不再只使用第一个地址。
 - CurseForge 的 `gameVersions` 标签含 `Client`/`Server` 时用于判断服务端兼容性（仅 Client 为不兼容，含 Server 为兼容，都无标签按未知兼容处理）；搜索结果还会用 `latestFiles` 的服务端标签辅助“适配服务端”过滤（近似值，最终以文件级标签为准）。`releaseType` 1/2/3 映射为 release/beta/alpha；`fileDate` 作为发布时间；`downloadUrl` 为空或空白时按 fileId 构造 `edge.forgecdn.net/files/{id/1000}/{id%1000}/{fileName}`（余数不补零）。
-- CurseForge 提供模组搜索、详情、版本与安装（`plugin`/`datapack` 仍只来自 Modrinth）：Android 本机实例由 app 安装器处理；Android 远端实例、Windows 与 Linux 客户端通过共享 KMP 客户端查询与解析；Daemon 侧由 Rolithax 插件（**v1.4.0+**）校验 CurseForge 元数据、依赖、SHA-1 与环境标签，并通过上述国内镜像下载。旧版插件会拒绝 CurseForge provider，因此界面会提示更新插件。
+- CurseForge 提供模组搜索、详情、版本与安装（`plugin`/`datapack` 仍只来自 Modrinth）：Android（本机/远端）使用 app 内 Provider/Repository 与共享 `ResourceResolver`，本机由 app 安装器处理；Windows 与 Linux 通过共享 KMP `ResourceCenterV2Client` 查询与解析；Daemon 侧由 Rolithax 插件（**v1.4.0+**）校验 CurseForge 元数据、依赖、SHA-1 与环境标签，并通过上述国内镜像下载。旧版插件会拒绝 CurseForge provider，因此界面会提示更新插件。
 - 服务端核心：MSLAPI 服务端核心接口（`mslapi:server-cores`）。
 - Modrinth v3 搜索使用 `facets`：`project_types`、`game_versions`、`loaders`；整合包实际加载器使用 `mrpack_loaders`。版本查询同时传 `loader_fields` 与 `loaders`，返回后再按目标实例过滤；很多项目同时属于 `mod` 与 `plugin`，解析类型优先采用当前请求分类或 `all_project_types`。
 - 浏览筛选可手动覆盖游戏版本/加载器，或恢复跟随目标实例；筛选只影响浏览。CurseForge 按加载器筛选时需要指定游戏版本，聚合搜索会对 CurseForge 项目按已有加载器/版本字段再做一次本地过滤。
 
 ## 详情页
 
-点击列表资源进入独立详情页（非版本选择弹窗）：展示封面、名称、作者、来源、下载量、标签、简介、完整介绍（CurseForge HTML / Modrinth Markdown 会转为安全纯文本，不渲染远程 HTML）、安装目标与当前游戏版本/加载器；可更换目标实例、加入/移出安装清单。详情按需加载，失败保留已有摘要并显示重试；快速切换资源时旧请求不能覆盖当前详情。
+点击列表资源进入独立详情页（非版本选择弹窗）：展示封面、名称、作者、来源、下载量、标签、简介、完整介绍（CurseForge HTML / Modrinth Markdown 会转为安全纯文本，不渲染远程 HTML）、安装目标与当前游戏版本/加载器，并可加入/移出安装清单。Android 详情页还可更换目标实例；Windows/Linux 在资源页顶部选择目标版本与加载器。详情按需加载，失败保留已有摘要并显示重试；快速切换资源时旧请求不能覆盖当前详情。
 
 ## 自动解析与安装决策
 
@@ -33,7 +33,7 @@
   - 同一 provider 的重复根静默去重；跨 provider 的 slug/规范化名称重复保留先出现项并给出 INFO。必需依赖的等价资源若已在清单中（根或已分配依赖，任意 provider），直接复用该选择而不重复安装；跨 provider 的不兼容检查也按同一 slug/名称身份匹配（带固定 versionId 的约束只在同 provider 内精确比较，跨来源等价的固定版本冲突会阻断）。循环依赖复用已分配项目；设置最大项目数 100 与最大尝试步数 5000，超限安全阻断。
   - 目标文件名冲突只比较同一安装分类（type）的首个 primary 文件名（缺省取首个文件）的小写值；不同分类不冲突。
   - 成功时 issues 包含 INFO：自动选择的版本（如“X 自动选择版本 …”）、自动补齐的必需依赖、回退选择说明；WARNING 用于 beta/alpha 或未知发布类型。
-- 打开清单（`reviewCart`）会自动解析并展示自动选择结果、自动补齐的依赖与问题列表；底部“安装到目标”在已解析通过后可用。点击“自动解析并安装”（或未解析时直接安装）会在安装前再次解析/使用本次解析结果；每次加入/移除/切换目标都会清空旧验证结果，避免使用过期决定。
+- Android 打开清单（`reviewCart`）会自动解析并展示自动选择结果、自动补齐的依赖与问题列表；底部“安装到目标”在已解析通过后可用。点击“自动解析并安装”（或未解析时直接安装）会在安装前再次解析/使用本次解析结果。Windows 与 Linux 在清单区点击“自动解析/自动解析并安装”后展示同一解析结果，再点“确认安装”。三个平台在每次加入/移除/切换目标时都会清空旧验证结果，避免使用过期决定；Windows/Linux 在解析、提交安装或任务未终态时禁止修改清单，Windows 任务完成后清空清单，Linux 在任务未终态时阻止离开资源页以免丢失任务状态与取消入口。
 - 客户端需同步的模组清单只在解析成功后展示，复制内容使用实际解析出的版本号。
 - Android 本机数据包安装目录以实例根目录实际 `server.properties` 的 `level-name` 为准（缺失/空白才回退 `instance.json` 的 levelName，再回退 `world`），应用内 `server.properties` 编辑器改过存档名后也能正确落到 `<level-name>/datapacks/`。
 - 安装：Android 本机由 `LocalResourceInstaller` 流式下载、校验、暂存、提交与失败回滚；远端实例由客户端把解析出的 entries（含 provider）提交给插件，保持 `gameVersion`/`loader` 与解析结果一致。插件端会重新校验版本/依赖、校验摘要与长度，全部通过才提交文件。

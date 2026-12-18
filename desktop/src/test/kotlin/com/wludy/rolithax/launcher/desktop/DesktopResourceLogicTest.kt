@@ -301,6 +301,9 @@ class DesktopResourceLogicTest {
         assertFalse(resourceTaskActive("canceled"))
         assertFalse(resourceTaskActive(null))
         assertFalse(resourceTaskActive(""))
+        assertTrue(resourceTaskBlocksNavigation(resourcePageOpen = true, status = "running"))
+        assertFalse(resourceTaskBlocksNavigation(resourcePageOpen = false, status = "running"))
+        assertFalse(resourceTaskBlocksNavigation(resourcePageOpen = true, status = "completed"))
 
         assertEquals("安装中", resourceTaskStatusLabel("running"))
         assertEquals("已完成", resourceTaskStatusLabel("completed"))
@@ -309,6 +312,16 @@ class DesktopResourceLogicTest {
         assertEquals("排队中", resourceTaskStatusLabel("queued"))
         assertEquals("custom", resourceTaskStatusLabel("custom"))
         assertEquals("未知", resourceTaskStatusLabel(null))
+    }
+
+    @Test
+    fun defaultResourceTypeFollowsPluginServerLoader() {
+        assertEquals("plugin", defaultResourceTypeForLoader("paper"))
+        assertEquals("plugin", defaultResourceTypeForLoader("Velocity"))
+        assertEquals("plugin", defaultResourceTypeForLoader("folia"))
+        assertEquals("mod", defaultResourceTypeForLoader("fabric"))
+        assertEquals("mod", defaultResourceTypeForLoader("neoforge"))
+        assertEquals("mod", defaultResourceTypeForLoader(""))
     }
 
     @Test

@@ -10,6 +10,14 @@ internal data class ResourceTarget(val gameVersion: String, val loader: String)
 
 internal val RESOURCE_TYPES: List<String> = listOf("mod", "plugin", "modpack", "datapack")
 
+private val PLUGIN_SERVER_LOADERS = setOf(
+    "paper", "purpur", "spigot", "bukkit", "folia", "velocity", "waterfall", "bungeecord", "sponge",
+)
+
+/** 首屏分类跟随实例加载器：插件服默认“插件”，其它默认“模组”；仅影响浏览，可手动切换。 */
+internal fun defaultResourceTypeForLoader(loader: String?): String =
+    if (loader?.trim()?.lowercase() in PLUGIN_SERVER_LOADERS) "plugin" else "mod"
+
 private val MINECRAFT_VERSION = Regex("""(?<!\d)(1\.\d+(?:\.\d+)?|26\.\d+(?:\.\d+)?)""")
 private val RESOURCE_LOADER_MARKERS = listOf(
     "neoforge", "legacy-fabric", "fabric", "quilt", "forge",
@@ -165,6 +173,10 @@ internal fun resourceTaskActive(status: String?): Boolean {
     val normalized = status?.trim()?.lowercase().orEmpty()
     return normalized.isNotEmpty() && normalized !in TERMINAL_RESOURCE_TASK_STATUS
 }
+
+/** 资源页打开且有非终态安装任务时，阻止离开页面，避免丢失任务状态/取消入口。 */
+internal fun resourceTaskBlocksNavigation(resourcePageOpen: Boolean, status: String?): Boolean =
+    resourcePageOpen && resourceTaskActive(status)
 
 internal fun resourceTaskStatusLabel(status: String?): String = when (status?.trim()?.lowercase()) {
     "queued", "pending" -> "排队中"
