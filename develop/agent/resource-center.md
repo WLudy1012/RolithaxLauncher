@@ -27,6 +27,7 @@
 - 解析器 `ResourceResolver` 是纯 Kotlin 逻辑，通过 `ResourceCatalog` 读取项目、版本与 `versionId → projectId`：
   - 解析前先校验目标元数据：`gameVersion` 为空直接阻断；`mod`/`plugin`/`modpack` 缺少加载器也阻断（数据包不要求 loader）。不允许把空目标当通配符静默选任意版本。
   - 纯数据包根豁免 loader 后，若其必需依赖是模组/插件/整合包，依赖解析仍要求 loader；没有 loader 时阻断，不能跨加载器任意选择依赖版本。
+  - 共享 `DaemonClient.installResources` 与 Windows 原生桥只在清单含非数据包时要求非空 loader；纯数据包空 loader 解析成功后可以正常提交安装（插件端同样允许）。
   - 候选筛选条件为目标 `gameVersion` + `loader` + 服务端安装（`serverOnly=true`），并复核 `serverCompatible`、兼容元数据完整性；缺少元数据或仅客户端版本不得当成兼容版本。
   - 排序：`release > beta > alpha > 未知`；同类型按 `publishedAt` 由新到旧；再按版本号自然序、id 稳定兜底。选中 beta/alpha/未知时给 WARNING。
   - 依赖：`required` 自动递归加入，`versionId` 固定约束严格生效，`versionId`-only 依赖通过反查项目；`optional`/`embedded` 不自动加入；`incompatible` 双向检查（指定 versionId 时仅同版本冲突，仅 projectId 则任意版本冲突）。

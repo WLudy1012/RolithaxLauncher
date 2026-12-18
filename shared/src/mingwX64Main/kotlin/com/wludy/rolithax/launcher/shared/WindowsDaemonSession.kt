@@ -240,7 +240,7 @@ internal class WindowsDaemonSession(
         return client.installResources(
             args.id,
             args.requiredString("gameVersion").trim(),
-            args.requiredString("loader").trim(),
+            args.string("loader").orEmpty().trim(),
             items,
         )
     }

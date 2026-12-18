@@ -250,6 +250,14 @@ internal fun mergeProjectDetail(project: ResourceProject, detail: ResourceProjec
         description = detail.description ?: project.description,
     )
 
+/**
+ * 列表/聚合后的本地过滤。CurseForge 的项目级 serverCompatible 只是 latestFiles 近似值，
+ * “适配服务端”不能据此隐藏 CF 项目；最终在解析阶段按文件级 Client/Server 标签判断。
+ */
+internal fun keepResourceForFilter(project: ResourceProject, filter: ResourceFilter): Boolean =
+    project.type == filter.type &&
+        (!filter.serverOnly || project.serverCompatible || project.providerId.equals(CURSEFORGE_PROVIDER_ID, ignoreCase = true))
+
 @OptIn(ExperimentalPagingApi::class)
 private class ResourceRemoteMediator(
     private val database: ResourceDatabase,
@@ -289,9 +297,7 @@ private class ResourceRemoteMediator(
                 if (offset == 0) lastTag = page.etag ?: lastTag
                 total = page.totalHits
                 rawFetched = page.resultCount
-                val pageItems = page.projects.filter { project ->
-                    project.type == filter.type && (!filter.serverOnly || project.serverCompatible)
-                }
+                val pageItems = page.projects.filter { project -> keepResourceForFilter(project, filter) }
                 val start = if (loadType == LoadType.REFRESH) items.size else dao.itemCount(filter.key) + items.size
                 items += pageItems.mapIndexed { index, project -> project.toEntity(filter.key, start + index) }
                 offset += rawFetched

@@ -9,6 +9,7 @@ import io.ktor.http.headersOf
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -114,6 +115,30 @@ class DaemonClientTest {
             val task = client.installResources(1, "1.20.1", "fabric", listOf(DaemonResourceInstallItem("p", "v", "mod")))
             assertEquals("task-1", task.id)
             assertFailsWith<DaemonException> { client.action(1, "start") }
+            client.close()
+        } finally { http.close() }
+    }
+
+    @Test
+    fun resourceInstallAllowsEmptyLoaderOnlyForPureDatapack() = runTest {
+        var payload: JsonObject? = null
+        val http = HttpClient(MockEngine { request ->
+            payload = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+            respond(
+                """{"code":202,"data":{"id":"task-datapack","status":"running","progress":0,"message":"started"}}""",
+                HttpStatusCode.Accepted,
+            )
+        })
+        try {
+            val client = DaemonClient("https://daemon.example", "", http)
+            assertFailsWith<IllegalArgumentException> {
+                client.installResources(1, "1.21.1", "", listOf(DaemonResourceInstallItem("mod", "v", "mod")))
+            }
+            val task = client.installResources(
+                1, "1.21.1", "", listOf(DaemonResourceInstallItem("dp", "v", "datapack")),
+            )
+            assertEquals("task-datapack", task.id)
+            assertEquals("", payload!!["loader"]!!.jsonPrimitive.content)
             client.close()
         } finally { http.close() }
     }
