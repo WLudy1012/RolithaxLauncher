@@ -133,14 +133,9 @@ class LocalResourceInstaller {
         return when (type) {
             "mod" -> "mods/$leaf"
             "plugin" -> "plugins/$leaf"
-            "datapack" -> "${safeRelative(entry.project.type.let { worldName(root) })}/datapacks/$leaf"
+            "datapack" -> "${safeRelative(resolveDatapackWorldName(root))}/datapacks/$leaf"
             else -> throw IllegalArgumentException("暂不支持安装资源类型：$type")
         }
-    }
-
-    private fun worldName(root: File): String {
-        val meta = com.wludy.rolithax.launcher.data.localengine.ServerFiles.readMeta(root)
-        return safeRelative(meta?.levelName?.ifBlank { "world" } ?: "world")
     }
 
     private suspend fun expandModpack(archive: File, stage: File, output: MutableList<PendingFile>) {
@@ -291,4 +286,28 @@ class LocalResourceInstaller {
         private const val MAX_OVERRIDE_FILE_BYTES = 512L * 1024 * 1024
         private const val MAX_OVERRIDE_TOTAL_BYTES = 1024L * 1024 * 1024
     }
+}
+
+/**
+ * 数据包目标世界：以实例根目录实际 server.properties 的 level-name 为准（应用内编辑器可修改），
+ * 缺失/空白时回退 instance.json 的 levelName，最后回退 world。避免把数据包装进旧默认 world。
+ */
+internal fun resolveDatapackWorldName(root: File): String {
+    val configured = runCatching {
+        val properties = File(root, "server.properties")
+        if (!properties.isFile) return@runCatching null
+        properties.readLines().asSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .mapNotNull { line ->
+                val separator = line.indexOf('=')
+                if (separator <= 0) null else line.substring(0, separator).trim() to line.substring(separator + 1).trim()
+            }
+            .firstOrNull { it.first == "level-name" }
+            ?.second
+            ?.takeIf(String::isNotBlank)
+    }.getOrNull()
+    if (configured != null) return configured
+    val meta = runCatching { com.wludy.rolithax.launcher.data.localengine.ServerFiles.readMeta(root) }.getOrNull()
+    return meta?.levelName?.trim()?.takeIf(String::isNotBlank) ?: "world"
 }

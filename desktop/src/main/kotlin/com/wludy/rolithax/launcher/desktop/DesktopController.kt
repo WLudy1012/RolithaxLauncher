@@ -11,18 +11,16 @@ import com.wludy.rolithax.launcher.shared.updateProfile
 import com.wludy.rolithax.launcher.shared.DaemonJava
 import com.wludy.rolithax.launcher.shared.javaList
 import com.wludy.rolithax.launcher.shared.recommendedJavaMajor
-import com.wludy.rolithax.launcher.shared.ModrinthClient
 import com.wludy.rolithax.launcher.shared.MslCoreClient
 import com.wludy.rolithax.launcher.shared.MslCoreDownload
-import com.wludy.rolithax.launcher.shared.ModrinthProject
-import com.wludy.rolithax.launcher.shared.ModrinthVersion
 import com.wludy.rolithax.launcher.shared.DaemonResourceInstallItem
 import com.wludy.rolithax.launcher.shared.DaemonResourceTask
 import com.wludy.rolithax.launcher.shared.installResources
-import com.wludy.rolithax.launcher.shared.ResourcePlan
-import com.wludy.rolithax.launcher.shared.planInstall
 import com.wludy.rolithax.launcher.shared.resourceTask
 import com.wludy.rolithax.launcher.shared.cancelResourceTask
+import com.wludy.rolithax.launcher.shared.ResourceCenterV2Client
+import com.wludy.rolithax.launcher.data.resources.ResourceProject
+import com.wludy.rolithax.launcher.data.resources.ResourceResolution
 import com.wludy.rolithax.launcher.shared.DaemonCreateRequest
 import com.wludy.rolithax.launcher.shared.DaemonPluginsMods
 import com.wludy.rolithax.launcher.shared.createInstance
@@ -113,13 +111,22 @@ internal data class DesktopState(
     val creationProgress: Double = 0.0,
     val creationMessage: String = "",
     val resourceInstance: DaemonInstance? = null,
-    val resourceProjects: List<ModrinthProject> = emptyList(),
-    val resourceProject: ModrinthProject? = null,
-    val resourceVersions: List<ModrinthVersion> = emptyList(),
+    val resourceQuery: String = "",
+    val resourceProviderId: String = ResourceCenterV2Client.PROVIDER_ALL,
+    val resourceType: String = "mod",
+    val resourceTargetVersion: String = "",
+    val resourceTargetLoader: String = "",
+    val resourceProjects: List<ResourceProject> = emptyList(),
+    val resourceHasSearched: Boolean = false,
+    val resourceSearching: Boolean = false,
+    val resourceProject: ResourceProject? = null,
+    val resourceDetailLoading: Boolean = false,
+    val resourceDetailError: String? = null,
+    val resourceCart: List<ResourceProject> = emptyList(),
+    val resourceResolution: ResourceResolution? = null,
+    val resourceResolving: Boolean = false,
+    val resourceInstalling: Boolean = false,
     val resourceTask: DaemonResourceTask? = null,
-    val resourcePlan: ResourcePlan? = null,
-    val resourcePlanGameVersion: String = "",
-    val resourcePlanLoader: String = "",
     val pluginsInstance: DaemonInstance? = null,
     val pluginsMode: String = "plugins",
     val pluginsData: DaemonPluginsMods? = null,
@@ -160,7 +167,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
         followRedirects = false
         install(HttpTimeout) { connectTimeoutMillis = 10_000; requestTimeoutMillis = 20_000; socketTimeoutMillis = 20_000 }
     }
-    private val modrinth = ModrinthClient(publicHttp)
+    private val resourceClient = ResourceCenterV2Client(publicHttp)
     private val mslCores = MslCoreClient(publicHttp)
     private var nextId = 0L
     private var job: Job? = null
@@ -168,6 +175,10 @@ internal class DesktopController(private val scope: CoroutineScope) {
     private var creationJob: Job? = null
     private var monitorJob: Job? = null
     private var statusRefreshJob: Job? = null
+    private var resourceDetailJob: Job? = null
+    private var resourceTaskPollJob: Job? = null
+    private var resourceDetailRequest = 0
+    private var closed = false
 
     fun connect(name: String, address: String, key: String, allowHttp: Boolean, fingerprint: String) = connect(name, address, key, allowHttp, fingerprint, true)
 
@@ -333,6 +344,9 @@ internal class DesktopController(private val scope: CoroutineScope) {
         statusRefreshJob?.cancel()
         consoleJob?.cancel()
         creationJob?.cancel()
+        resourceDetailRequest++
+        resourceDetailJob?.cancel()
+        resourceTaskPollJob?.cancel()
         state = state.copy(selectedId = id, instances = emptyList(), instancesLoaded = false, coreChooser = false, monitorConnected = false, systemStats = null, creationId = null, creationConnected = false, resourceInstance = null, pluginsInstance = null, managingUsers = false, profile = null, settingsInstance = null, detailInstance = null, instanceInfo = null, consoleInstance = null, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), fileInstance = null, editingPath = null, error = null, notice = null)
         connections.firstOrNull { it.id == id }?.let(::followSystem)
         refresh()
@@ -352,6 +366,9 @@ internal class DesktopController(private val scope: CoroutineScope) {
         consoleJob?.cancel()
         creationJob?.cancel()
         monitorJob?.cancel()
+        resourceDetailRequest++
+        resourceDetailJob?.cancel()
+        resourceTaskPollJob?.cancel()
         connections.remove(connection)
         connection.client.close()
         connection.http.close()
@@ -486,91 +503,392 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun openResources(instance: DaemonInstance) {
         if (state.busy) return
         consoleJob?.cancel()
-        state = state.copy(resourceInstance = instance, resourceProjects = emptyList(), resourceProject = null, resourceVersions = emptyList(), resourceTask = null, resourcePlan = null, error = null, notice = null)
+        resourceDetailJob?.cancel()
+        resourceTaskPollJob?.cancel()
+        resourceDetailRequest++
+        val target = parseResourceTarget(instance.core)
+        state = state.copy(
+            resourceInstance = instance,
+            resourceQuery = "",
+            resourceProviderId = ResourceCenterV2Client.PROVIDER_ALL,
+            resourceType = "mod",
+            resourceTargetVersion = target.gameVersion,
+            resourceTargetLoader = target.loader,
+            resourceProjects = emptyList(),
+            resourceHasSearched = false,
+            resourceSearching = false,
+            resourceProject = null,
+            resourceDetailLoading = false,
+            resourceDetailError = null,
+            resourceCart = emptyList(),
+            resourceResolution = null,
+            resourceResolving = false,
+            resourceInstalling = false,
+            resourceTask = null,
+            error = null,
+            notice = null,
+        )
     }
 
-    fun searchResources(query: String, type: String, gameVersion: String, loader: String) {
-        if (state.busy || state.resourceInstance == null) return
-        state = state.copy(busy = true, resourceProjects = emptyList(), resourceProject = null, resourceVersions = emptyList(), resourcePlan = null, error = null, notice = null)
-        job = scope.launch {
-            try { state = state.copy(resourceProjects = modrinth.search(query, type, gameVersion, loader)) }
-            catch (e: CancellationException) { throw e } catch (e: Exception) { state = state.copy(error = "资源搜索失败，请检查网络。") }
-            finally { state = state.copy(busy = false) }
-        }
+    fun updateResourceQuery(query: String) {
+        if (state.resourceInstance == null || state.busy) return
+        state = state.copy(resourceQuery = query)
     }
 
-    fun selectResource(project: ModrinthProject, gameVersion: String, loader: String) {
-        if (state.busy || state.resourceInstance == null) return
-        state = state.copy(busy = true, resourceProject = project, resourceVersions = emptyList(), resourcePlan = null, error = null, notice = null)
-        job = scope.launch {
-            try { state = state.copy(resourceVersions = modrinth.versions(project.id, gameVersion, loader)) }
-            catch (e: CancellationException) { throw e } catch (e: Exception) { state = state.copy(error = "读取资源版本失败。") }
-            finally { state = state.copy(busy = false) }
-        }
+    fun updateResourceProvider(providerId: String) {
+        if (state.resourceInstance == null || state.busy) return
+        val normalized = normalizeResourceProvider(providerId)
+        state = state.copy(
+            resourceProviderId = normalized,
+            resourceType = normalizeResourceType(state.resourceType, normalized),
+        )
     }
 
-    fun inspectResource(version: ModrinthVersion, type: String, gameVersion: String, loader: String) {
-        val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
+    fun updateResourceType(type: String) {
+        if (state.resourceInstance == null || state.busy) return
+        val normalized = normalizeResourceType(type, state.resourceProviderId)
+        if (normalized != state.resourceType) state = state.copy(resourceType = normalized)
+    }
+
+    fun updateResourceTarget(gameVersion: String, loader: String) {
+        if (state.resourceInstance == null || state.busy) return
+        if (state.resourceProject != null || state.resourceDetailLoading) return
+        if (state.resourceResolving || state.resourceInstalling || resourceTaskActive(state.resourceTask?.status)) return
+        if (gameVersion == state.resourceTargetVersion && loader == state.resourceTargetLoader) return
+        val targetChanged = gameVersion.trim() != state.resourceTargetVersion.trim() || loader.trim() != state.resourceTargetLoader.trim()
+        state = state.copy(
+            resourceTargetVersion = gameVersion,
+            resourceTargetLoader = loader,
+            resourceResolution = if (targetChanged) null else state.resourceResolution,
+            error = if (targetChanged) null else state.error,
+        )
+    }
+
+    fun searchResources(query: String, type: String, gameVersion: String, loader: String, providerId: String) {
+        if (state.busy || state.resourceSearching || state.resourceDetailLoading) return
         val instance = state.resourceInstance ?: return
-        val project = state.resourceProject ?: return
-        if (state.busy) return
-        if (gameVersion.isBlank() || loader.isBlank()) { state = state.copy(error = "请填写游戏版本和加载器。"); return }
-        state = state.copy(busy = true, resourcePlan = null, error = null, notice = null)
+        val connectionId = state.selectedId
+        val normalizedProvider = normalizeResourceProvider(providerId)
+        val normalizedType = normalizeResourceType(type, normalizedProvider)
+        val normalizedQuery = query.trim()
+        val normalizedVersion = gameVersion.trim()
+        val normalizedLoader = loader.trim()
+        val targetChanged = normalizedVersion != state.resourceTargetVersion.trim() || normalizedLoader != state.resourceTargetLoader.trim()
+        resourceDetailRequest++
+        resourceDetailJob?.cancel()
+        state = state.copy(
+            busy = true,
+            resourceSearching = true,
+            resourceQuery = query,
+            resourceProviderId = normalizedProvider,
+            resourceType = normalizedType,
+            resourceTargetVersion = gameVersion,
+            resourceTargetLoader = loader,
+            resourceProject = null,
+            resourceDetailLoading = false,
+            resourceDetailError = null,
+            resourceResolution = if (targetChanged) null else state.resourceResolution,
+            error = null,
+            notice = null,
+        )
         job = scope.launch {
             try {
-                val plan = modrinth.planInstall(project, version, type, gameVersion, loader)
-                val existingByType = plan.entries.map { it.type }.distinct().associateWith { kind ->
-                    val files = selected.client.listPluginsMods(instance.id, if (kind == "plugin") "plugins" else "mods")
-                    (files.jarFiles + files.clientJarFiles + files.disableJarFiles).map { it.lowercase().removeSuffix(".disabled") }.toSet()
+                val projects = resourceClient.search(
+                    query = normalizedQuery,
+                    type = normalizedType,
+                    gameVersion = normalizedVersion,
+                    loader = normalizedLoader,
+                    providerId = normalizedProvider,
+                    limit = RESOURCE_SEARCH_LIMIT,
+                    serverOnly = true,
+                )
+                if (!resourceContextCurrent(connectionId, instance.id)) return@launch
+                state = state.copy(resourceProjects = projects, resourceHasSearched = true, error = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (resourceContextCurrent(connectionId, instance.id)) {
+                    state = state.copy(
+                        resourceProjects = emptyList(),
+                        resourceHasSearched = true,
+                        error = resourceErrorMessage("资源搜索失败，请检查网络后重试。", e),
+                    )
                 }
-                if (plan.entries.any { entry -> entry.version.files.any { it.filename.lowercase().removeSuffix(".disabled") in existingByType[entry.type].orEmpty() } }) {
-                    throw IllegalStateException("目标文件与已有插件或模组重名")
-                }
-                state = state.copy(resourcePlan = plan, resourcePlanGameVersion = gameVersion, resourcePlanLoader = loader)
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                state = state.copy(error = "依赖、兼容性或已有文件检查失败，请检查资源和实例状态。")
-            } finally { state = state.copy(busy = false) }
+            } finally {
+                if (resourceContextCurrent(connectionId, instance.id)) state = state.copy(busy = false, resourceSearching = false)
+                else state = state.copy(busy = false)
+            }
         }
     }
 
-    fun dismissResourcePlan() { state = state.copy(resourcePlan = null) }
-
-    fun installResourcePlan() {
-        val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
+    fun openResource(project: ResourceProject) {
         val instance = state.resourceInstance ?: return
-        val plan = state.resourcePlan ?: return
+        if (state.busy || state.resourceDetailLoading || state.resourceResolving || state.resourceInstalling) return
+        val connectionId = state.selectedId
+        val requestId = ++resourceDetailRequest
+        resourceDetailJob?.cancel()
+        state = state.copy(
+            resourceProject = project,
+            resourceDetailLoading = true,
+            resourceDetailError = null,
+            error = null,
+            notice = null,
+        )
+        resourceDetailJob = scope.launch {
+            try {
+                val detail = resourceClient.detail(project)
+                if (requestId != resourceDetailRequest || !resourceContextCurrent(connectionId, instance.id)) return@launch
+                val current = state.resourceProject ?: return@launch
+                if (resourceProjectKey(current) != resourceProjectKey(project)) return@launch
+                state = state.copy(
+                    resourceProject = applyResourceDetail(project, detail),
+                    resourceDetailLoading = false,
+                    resourceDetailError = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestId != resourceDetailRequest || !resourceContextCurrent(connectionId, instance.id)) return@launch
+                val current = state.resourceProject ?: return@launch
+                if (resourceProjectKey(current) != resourceProjectKey(project)) return@launch
+                state = state.copy(
+                    resourceDetailLoading = false,
+                    resourceDetailError = resourceErrorMessage("加载资源详情失败，请检查网络后重试。", e),
+                )
+            }
+        }
+    }
+
+    fun closeResource() {
         if (state.busy) return
-        val gameVersion = state.resourcePlanGameVersion
-        val loader = state.resourcePlanLoader
-        state = state.copy(busy = true, resourcePlan = null, error = null, notice = null)
+        resourceDetailRequest++
+        resourceDetailJob?.cancel()
+        state = state.copy(resourceProject = null, resourceDetailLoading = false, resourceDetailError = null, error = null, notice = null)
+    }
+
+    fun addToResourceCart(project: ResourceProject) {
+        if (state.resourceInstance == null) return
+        if (state.busy || state.resourceSearching || state.resourceDetailLoading || state.resourceResolving || state.resourceInstalling) return
+        if (resourceTaskActive(state.resourceTask?.status)) {
+            state = state.copy(error = "安装任务仍在进行，请等待完成或取消后再调整安装清单。")
+            return
+        }
+        val updated = addResourceProject(state.resourceCart, project)
+        if (updated === state.resourceCart) {
+            state = state.copy(notice = "该资源已在安装清单中。")
+            return
+        }
+        val hadResolution = state.resourceResolution != null
+        state = state.copy(
+            resourceCart = updated,
+            resourceResolution = null,
+            error = null,
+            notice = "已加入安装清单：${project.name.ifBlank { project.id }}。" + if (hadResolution) "清单已变更，请重新自动解析。" else "",
+        )
+    }
+
+    fun removeFromResourceCart(project: ResourceProject) {
+        if (state.resourceInstance == null) return
+        if (state.busy || state.resourceSearching || state.resourceDetailLoading || state.resourceResolving || state.resourceInstalling) return
+        if (resourceTaskActive(state.resourceTask?.status)) {
+            state = state.copy(error = "安装任务仍在进行，请等待完成或取消后再调整安装清单。")
+            return
+        }
+        val updated = removeResourceProject(state.resourceCart, project)
+        if (updated.size == state.resourceCart.size) return
+        val hadResolution = state.resourceResolution != null
+        state = state.copy(
+            resourceCart = updated,
+            resourceResolution = null,
+            error = null,
+            notice = "已从安装清单移除：${project.name.ifBlank { project.id }}。" + if (hadResolution) "请重新自动解析。" else "",
+        )
+    }
+
+    fun resolveResourceCart() {
+        if (state.busy || state.resourceResolving || state.resourceInstalling) return
+        val instance = state.resourceInstance ?: return
+        val connectionId = state.selectedId
+        if (resourceTaskActive(state.resourceTask?.status)) {
+            state = state.copy(error = "安装任务仍在进行，请等待完成或取消后再操作。")
+            return
+        }
+        if (state.resourceCart.isEmpty()) {
+            state = state.copy(resourceResolution = null, error = "安装清单为空，请先加入要安装的资源。", notice = null)
+            return
+        }
+        val gameVersion = state.resourceTargetVersion.trim()
+        val loader = state.resourceTargetLoader.trim()
+        val targetIssues = resourceTargetBlockingIssues(gameVersion, loader, state.resourceCart)
+        if (targetIssues.isNotEmpty()) {
+            state = state.copy(
+                resourceResolution = blockedResolution(targetIssues),
+                error = targetIssues.joinToString(" ") { it.message },
+                notice = null,
+            )
+            return
+        }
+        val cartSnapshot = state.resourceCart
+        state = state.copy(busy = true, resourceResolving = true, resourceResolution = null, error = null, notice = null)
         job = scope.launch {
             try {
-                val items = plan.entries.map { DaemonResourceInstallItem(it.project.id, it.version.id, it.type) }
-                state = state.copy(resourceTask = selected.client.installResources(instance.id, gameVersion, loader, items), notice = "安装任务已提交。")
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                state = state.copy(error = "提交安装失败，请检查 Daemon 插件和兼容性。")
-            } finally { state = state.copy(busy = false) }
+                val resolution = resourceClient.resolve(resourceCartEntries(cartSnapshot), gameVersion, loader)
+                if (!resourceCenterCurrent(connectionId, instance.id, cartSnapshot, gameVersion, loader)) return@launch
+                state = state.copy(
+                    resourceResolution = resolution,
+                    notice = when {
+                        resolution.blocked -> "自动解析发现阻断问题，请查看清单说明。"
+                        resolution.entries.isEmpty() -> "没有可安装的兼容版本，请查看清单说明。"
+                        else -> "已自动解析兼容版本与必需依赖。"
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (resourceCenterCurrent(connectionId, instance.id, cartSnapshot, gameVersion, loader)) {
+                    state = state.copy(resourceResolution = null, error = resourceErrorMessage("自动解析失败，请检查网络后重试。", e))
+                }
+            } finally {
+                if (resourceContextCurrent(connectionId, instance.id)) state = state.copy(busy = false, resourceResolving = false)
+                else state = state.copy(busy = false)
+            }
         }
+    }
+
+    fun confirmResourceInstall() {
+        if (state.busy || state.resourceResolving || state.resourceInstalling) return
+        val instance = state.resourceInstance ?: return
+        val selected = connections.firstOrNull { it.id == state.selectedId } ?: run {
+            state = state.copy(error = "当前 Daemon 连接不可用，请重新连接后再安装。")
+            return
+        }
+        val connectionId = state.selectedId
+        if (resourceTaskActive(state.resourceTask?.status)) {
+            state = state.copy(error = "安装任务仍在进行，请等待完成或取消后再安装。")
+            return
+        }
+        if (state.resourceCart.isEmpty()) {
+            state = state.copy(resourceResolution = null, error = "安装清单为空，请先加入要安装的资源。", notice = null)
+            return
+        }
+        val gameVersion = state.resourceTargetVersion.trim()
+        val loader = state.resourceTargetLoader.trim()
+        val targetIssues = resourceTargetBlockingIssues(gameVersion, loader, state.resourceCart)
+        if (targetIssues.isNotEmpty()) {
+            state = state.copy(
+                resourceResolution = blockedResolution(targetIssues),
+                error = targetIssues.joinToString(" ") { it.message },
+                notice = null,
+            )
+            return
+        }
+        val existing = state.resourceResolution
+        if (existing != null && (existing.blocked || existing.entries.isEmpty())) {
+            state = state.copy(
+                error = if (existing.blocked) "自动解析存在阻断问题，无法安装；请查看清单说明并调整后重新解析。" else "没有可安装的兼容版本，无法安装；请调整清单或目标后重试。",
+                notice = null,
+            )
+            return
+        }
+        val cachedResolution = existing?.takeIf { resolutionCoversCart(it, state.resourceCart) }
+        val cartSnapshot = state.resourceCart
+        state = state.copy(
+            busy = true,
+            resourceResolving = cachedResolution == null,
+            resourceInstalling = true,
+            error = null,
+            notice = null,
+        )
+        job = scope.launch {
+            var stage = "resolve"
+            try {
+                val resolution = cachedResolution ?: resourceClient.resolve(resourceCartEntries(cartSnapshot), gameVersion, loader)
+                if (!resourceCenterCurrent(connectionId, instance.id, cartSnapshot, gameVersion, loader)) return@launch
+                state = state.copy(resourceResolution = resolution, resourceResolving = false)
+                if (resolution.blocked || resolution.entries.isEmpty()) {
+                    state = state.copy(
+                        resourceInstalling = false,
+                        error = if (resolution.blocked) "自动解析存在阻断问题，无法安装；请查看清单说明。" else "没有可安装的兼容版本，无法安装；请查看清单说明。",
+                        notice = null,
+                    )
+                    return@launch
+                }
+                stage = "install"
+                val items = resolution.entries.map { entry ->
+                    DaemonResourceInstallItem(entry.project.id, entry.version.id, entry.project.type, entry.providerId)
+                }
+                val task = selected.client.installResources(instance.id, gameVersion, loader, items)
+                if (!resourceCenterCurrent(connectionId, instance.id, cartSnapshot, gameVersion, loader)) return@launch
+                state = state.copy(resourceTask = task, resourceInstalling = false, error = null, notice = "安装任务已提交。")
+                applyResourceTaskUpdate(task)
+                if (resourceTaskActive(task.status)) {
+                    startResourceTaskPolling(selected, instance.id, task.id)
+                } else {
+                    resourceTaskPollJob?.cancel()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (resourceContextCurrent(connectionId, instance.id)) {
+                    state = state.copy(
+                        error = if (stage == "install") {
+                            resourceErrorMessage("提交安装失败，请检查 Daemon 插件和兼容性。", e)
+                        } else {
+                            resourceErrorMessage("自动解析失败，请检查网络后重试。", e)
+                        },
+                    )
+                }
+            } finally {
+                if (resourceContextCurrent(connectionId, instance.id)) {
+                    state = state.copy(busy = false, resourceResolving = false, resourceInstalling = false)
+                } else {
+                    state = state.copy(busy = false)
+                }
+            }
+        }
+    }
+
+    fun dismissResourceResolution() {
+        if (state.resourceInstance == null) return
+        if (state.busy || state.resourceResolving || state.resourceInstalling) return
+        state = state.copy(resourceResolution = null, error = null, notice = null)
     }
 
     fun cancelResourceTask() {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         val task = state.resourceTask ?: return
-        if (state.busy) return
+        if (state.busy || !resourceTaskActive(task.status)) return
+        val instanceId = state.resourceInstance?.id
+        resourceTaskPollJob?.cancel()
         state = state.copy(busy = true, error = null)
         job = scope.launch {
             try {
                 selected.client.cancelResourceTask(task.id)
                 state = state.copy(notice = "已请求取消安装。")
                 try {
-                    state = state.copy(resourceTask = selected.client.resourceTask(task.id))
+                    val refreshed = selected.client.resourceTask(task.id)
+                    if (state.resourceTask?.id == task.id) {
+                        applyResourceTaskUpdate(refreshed)
+                        if (resourceTaskActive(refreshed.status) && instanceId != null && state.resourceInstance?.id == instanceId) {
+                            startResourceTaskPolling(selected, instanceId, task.id)
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     state = state.copy(error = "取消请求已提交，但任务状态刷新失败。")
                 }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { state = state.copy(error = "取消安装任务失败。") }
-            finally { state = state.copy(busy = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(error = "取消安装任务失败。")
+                val current = state.resourceTask
+                if (instanceId != null && current?.id == task.id && resourceTaskActive(current.status) && state.resourceInstance?.id == instanceId) {
+                    startResourceTaskPolling(selected, instanceId, task.id)
+                }
+            } finally {
+                state = state.copy(busy = false)
+            }
         }
     }
 
@@ -580,13 +898,119 @@ internal class DesktopController(private val scope: CoroutineScope) {
         if (state.busy) return
         state = state.copy(busy = true, error = null)
         job = scope.launch {
-            try { state = state.copy(resourceTask = selected.client.resourceTask(task.id)) }
-            catch (e: CancellationException) { throw e } catch (e: Exception) { state = state.copy(error = "查询安装任务失败。") }
-            finally { state = state.copy(busy = false) }
+            try {
+                val refreshed = selected.client.resourceTask(task.id)
+                if (state.resourceTask?.id == task.id) {
+                    applyResourceTaskUpdate(refreshed)
+                    val instanceId = state.resourceInstance?.id
+                    if (resourceTaskActive(refreshed.status) && instanceId != null) {
+                        startResourceTaskPolling(selected, instanceId, task.id)
+                    } else {
+                        resourceTaskPollJob?.cancel()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(error = "查询安装任务失败，请稍后重试。")
+            } finally {
+                state = state.copy(busy = false)
+            }
         }
     }
 
-    fun closeResources() { if (!state.busy) state = state.copy(resourceInstance = null, resourceProjects = emptyList(), resourceProject = null, resourceVersions = emptyList(), resourceTask = null, error = null, notice = null) }
+    fun closeResources() {
+        if (state.busy) return
+        resourceDetailRequest++
+        resourceDetailJob?.cancel()
+        resourceTaskPollJob?.cancel()
+        state = state.copy(
+            resourceInstance = null,
+            resourceQuery = "",
+            resourceProviderId = ResourceCenterV2Client.PROVIDER_ALL,
+            resourceType = "mod",
+            resourceTargetVersion = "",
+            resourceTargetLoader = "",
+            resourceProjects = emptyList(),
+            resourceHasSearched = false,
+            resourceSearching = false,
+            resourceProject = null,
+            resourceDetailLoading = false,
+            resourceDetailError = null,
+            resourceCart = emptyList(),
+            resourceResolution = null,
+            resourceResolving = false,
+            resourceInstalling = false,
+            resourceTask = null,
+            error = null,
+            notice = null,
+        )
+    }
+
+    private fun resourceContextCurrent(connectionId: Long?, instanceId: Long): Boolean =
+        state.selectedId == connectionId && state.resourceInstance?.id == instanceId
+
+    private fun resourceCenterCurrent(
+        connectionId: Long?,
+        instanceId: Long,
+        cart: List<ResourceProject>,
+        gameVersion: String,
+        loader: String,
+    ): Boolean =
+        resourceContextCurrent(connectionId, instanceId) &&
+            state.resourceCart == cart &&
+            state.resourceTargetVersion.trim() == gameVersion &&
+            state.resourceTargetLoader.trim() == loader
+
+    private fun applyResourceTaskUpdate(task: DaemonResourceTask) {
+        var next = state.copy(resourceTask = task)
+        if (!resourceTaskActive(task.status)) {
+            next = when (task.status.trim().lowercase()) {
+                "completed", "success", "succeeded" -> next.copy(
+                    resourceCart = emptyList(),
+                    resourceResolution = null,
+                    resourceResolving = false,
+                    resourceInstalling = false,
+                    error = null,
+                    notice = if (task.installedFiles.isNotEmpty()) "安装完成，已安装 ${task.installedFiles.size} 个文件。" else "安装任务已完成。",
+                )
+                "failed", "error" -> next.copy(
+                    error = "安装任务失败：${task.message.trim().ifBlank { "请稍后重试或查看 Daemon 日志。" }}",
+                    notice = null,
+                )
+                "cancelled", "canceled" -> next.copy(notice = "安装任务已取消。")
+                else -> next
+            }
+        }
+        state = next
+    }
+
+    private fun startResourceTaskPolling(connection: Connection, instanceId: Long, taskId: String) {
+        resourceTaskPollJob?.cancel()
+        resourceTaskPollJob = scope.launch {
+            try {
+                while (true) {
+                    delay(RESOURCE_TASK_POLL_MILLIS)
+                    if (!resourceContextCurrent(connection.id, instanceId) || state.resourceTask?.id != taskId) return@launch
+                    val updated = try {
+                        connection.client.resourceTask(taskId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (resourceContextCurrent(connection.id, instanceId) && state.resourceTask?.id == taskId) {
+                            state = state.copy(error = "查询安装任务失败，请点击“刷新状态”重试。")
+                        }
+                        return@launch
+                    }
+                    if (!resourceContextCurrent(connection.id, instanceId) || state.resourceTask?.id != taskId) return@launch
+                    applyResourceTaskUpdate(updated)
+                    if (!resourceTaskActive(updated.status)) return@launch
+                }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
 
     fun openCoreChooser() {
         if (state.busy || state.selectedId == null) return
@@ -1220,18 +1644,31 @@ internal class DesktopController(private val scope: CoroutineScope) {
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         statusRefreshJob?.cancel()
         job?.cancel()
         consoleJob?.cancel()
         creationJob?.cancel()
         monitorJob?.cancel()
-        connections.forEach { it.client.close(); it.http.close() }
+        resourceDetailJob?.cancel()
+        resourceTaskPollJob?.cancel()
+        resourceDetailRequest++
+        connections.forEach {
+            runCatching { it.client.close() }
+            runCatching { it.http.close() }
+        }
         connections.clear()
-        modrinth.close()
-        mslCores.close()
-        publicHttp.close()
+        // ResourceCenterV2Client 由 publicHttp.config 派生并共享同一引擎，close() 会关闭引擎；
+        // 因此只在应用关闭时统一释放一次，closeResources() 只取消任务并清空状态。
+        runCatching { resourceClient.close() }
+        runCatching { mslCores.close() }
+        runCatching { publicHttp.close() }
     }
 }
+
+private const val RESOURCE_SEARCH_LIMIT = 30
+private const val RESOURCE_TASK_POLL_MILLIS = 1_500L
 
 internal fun DesktopState.withInstances(updated: List<DaemonInstance>): DesktopState {
     val byId = updated.associateBy { it.id }

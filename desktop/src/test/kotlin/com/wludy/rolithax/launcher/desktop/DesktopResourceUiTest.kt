@@ -1,0 +1,192 @@
+package com.wludy.rolithax.launcher.desktop
+
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
+import com.wludy.rolithax.launcher.data.resources.ResourceIssue
+import com.wludy.rolithax.launcher.data.resources.ResourceProject
+import com.wludy.rolithax.launcher.data.resources.ResourceResolution
+import com.wludy.rolithax.launcher.data.resources.ResourceVersion
+import com.wludy.rolithax.launcher.shared.DaemonInstance
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class DesktopResourceUiTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun project(
+        id: String,
+        name: String,
+        type: String = "mod",
+        providerId: String = "modrinth",
+        description: String? = null,
+    ) = ResourceProject(
+        id = id,
+        name = name,
+        summary = "摘要-$name",
+        author = "作者-$id",
+        iconUrl = null,
+        downloads = 1200,
+        updatedAt = "2026-01-01T00:00:00Z",
+        type = type,
+        loaders = listOf("fabric"),
+        gameVersions = listOf("1.21.1"),
+        serverCompatible = true,
+        providerId = providerId,
+        description = description,
+    )
+
+    private fun version(id: String, name: String, number: String) = ResourceVersion(
+        id = id,
+        name = name,
+        number = number,
+        gameVersions = listOf("1.21.1"),
+        loaders = listOf("fabric"),
+        files = emptyList(),
+        dependencies = emptyList(),
+        serverCompatible = true,
+    )
+
+    private fun resourceState(
+        instance: DaemonInstance = DaemonInstance(1, "测试实例", core = "fabric-1.21.1"),
+    ) = DesktopState(
+        selectedId = 1,
+        connections = listOf(ConnectionItem(1, "演示节点")),
+        instances = listOf(instance),
+        resourceInstance = instance,
+        resourceQuery = "sodium",
+        resourceTargetVersion = "1.21.1",
+        resourceTargetLoader = "fabric",
+    )
+
+    @Test
+    fun resourceListShowsSearchCardsAndProviderMeta() {
+        val sodium = project("sodium", "Sodium")
+        val jei = project("238222", "JEI", providerId = "curseforge")
+        val state = resourceState().copy(
+            resourceProjects = listOf(sodium, jei),
+            resourceHasSearched = true,
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("安装清单 (0)").assertExists()
+        compose.onNodeWithText("点击资源进入详情，无需选择版本；安装前自动解析兼容版本、依赖与冲突。").assertExists()
+        compose.onNodeWithText("搜索结果 (2)").assertExists()
+        compose.onNodeWithText("Sodium").assertExists()
+        compose.onNodeWithText("JEI").assertExists()
+        compose.onNodeWithText("摘要-Sodium").assertExists()
+        compose.onNodeWithText("摘要-JEI").assertExists()
+        compose.onNodeWithText("作者：作者-sodium · Modrinth · 下载 1200").assertExists()
+        compose.onNodeWithText("作者：作者-238222 · CurseForge · 下载 1200").assertExists()
+        compose.onAllNodesWithText("查看详情 ›").assertCountEquals(2)
+        compose.onNodeWithText("自动解析").assertIsNotEnabled()
+        compose.onNodeWithText("确认安装").assertDoesNotExist()
+    }
+
+    @Test
+    fun resourceCartShowsAutoDependenciesAndIssues() {
+        val sodium = project("sodium", "Sodium")
+        val fabricApi = project("fabric-api", "Fabric API")
+        val resolution = ResourceResolution(
+            entries = listOf(
+                ResourceCartEntry(sodium, version("v-sodium", "Sodium 0.6.0", "0.6.0")),
+                ResourceCartEntry(fabricApi, version("v-api", "Fabric API 0.100", "0.100")),
+            ),
+            issues = listOf(
+                ResourceIssue(ResourceIssue.Severity.INFO, "已自动选择最新兼容版本"),
+                ResourceIssue(ResourceIssue.Severity.WARNING, "存在可选更新"),
+            ),
+        )
+        val state = resourceState().copy(
+            resourceProjects = emptyList(),
+            resourceHasSearched = true,
+            resourceCart = listOf(sodium),
+            resourceResolution = resolution,
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("安装清单 (1)").assertExists()
+        compose.onNodeWithText("Sodium").assertExists()
+        compose.onNodeWithText("版本 Sodium 0.6.0", substring = true).assertExists()
+        compose.onNodeWithText("自动选择的版本（根资源）").assertExists()
+        compose.onNodeWithText("自动补齐的必需依赖 (1)").assertExists()
+        compose.onNodeWithText("Fabric API").assertExists()
+        compose.onNodeWithText("自动补齐依赖 · Modrinth · 模组 · 版本 Fabric API 0.100").assertExists()
+        compose.onNodeWithText("INFO").assertExists()
+        compose.onNodeWithText("WARNING").assertExists()
+        compose.onNodeWithText("已自动选择最新兼容版本").assertExists()
+        compose.onNodeWithText("确认安装").assertIsEnabled()
+        compose.onNodeWithText("自动解析").assertExists()
+    }
+
+    @Test
+    fun blockedResolutionDisablesInstallAndIsDismissible() {
+        val sodium = project("sodium", "Sodium")
+        val blocked = ResourceResolution(
+            entries = emptyList(),
+            issues = listOf(ResourceIssue(ResourceIssue.Severity.BLOCKING, "缺少必需依赖：Fabric API")),
+        )
+        val state = resourceState().copy(
+            resourceProjects = listOf(sodium),
+            resourceHasSearched = true,
+            resourceCart = listOf(sodium),
+            resourceResolution = blocked,
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("BLOCKING").assertExists()
+        compose.onNodeWithText("缺少必需依赖：Fabric API").assertExists()
+        compose.onNodeWithText("确认安装").assertIsNotEnabled()
+        compose.onNodeWithText("解析被阻断，无法安装；请根据以上说明调整清单或目标后重新自动解析。").assertExists()
+        compose.onNodeWithText("取消").performClick()
+    }
+
+    @Test
+    fun detailPageShowsTargetRetryAndCleanedDescription() {
+        val detail = project(
+            id = "luckperms",
+            name = "LuckPerms",
+            type = "plugin",
+            description = "<h1>介绍</h1><p><strong>权限</strong>管理 &amp; 更多</p><script>alert('x')</script>",
+        )
+        val state = resourceState(DaemonInstance(1, "测试实例", core = "paper-1.21.1")).copy(
+            resourceTargetLoader = "paper",
+            resourceProject = detail,
+            resourceDetailLoading = false,
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("← 返回资源列表").assertExists()
+        compose.onNodeWithText("LuckPerms").assertExists()
+        compose.onNodeWithText("插件").assertExists()
+        compose.onNodeWithText("安装目标：测试实例").assertExists()
+        compose.onNodeWithText("Minecraft 1.21.1 · 加载器 paper").assertExists()
+        compose.onNodeWithText("加入安装清单").assertExists()
+        compose.onNodeWithText("资源介绍").assertExists()
+        compose.onNodeWithText("权限管理 & 更多", substring = true).assertExists()
+        compose.onNodeWithText("<h1>", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("alert", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun detailFailureShowsErrorAndRetry() {
+        val detail = project("luckperms", "LuckPerms", type = "plugin")
+        val state = resourceState().copy(
+            resourceProject = detail,
+            resourceDetailLoading = false,
+            resourceDetailError = "加载资源详情失败，请检查网络后重试。",
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("加载资源详情失败，请检查网络后重试。").assertExists()
+        compose.onNodeWithText("重试加载详情").assertExists()
+        compose.onNodeWithText("从安装清单移除").assertDoesNotExist()
+    }
+}

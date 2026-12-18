@@ -10,9 +10,9 @@
 - **CurseForge**：无需用户配置 Key。通过 MSLAPI `GET /v4/software/cf_token` 获取公共令牌（Base64，解码后仅作为 `x-api-key` 请求头发送）并缓存 12 小时（401/403 清除缓存，失败 30 秒短路）；优先走 MCIM CurseForge 镜像（`mod.mcimirror.top/curseforge/v1`），失败回退官方 `api.curseforge.com`。用户自行配置的 Key 只发送给官方 API，绝不发送给镜像；有个人 Key 时官方优先，失败后可回退公共令牌镜像。令牌只是请求头，不写入日志、错误文案或配置。
 - **中文简介**：搜索/详情通过 MCIM 的 `translate/modrinth`、`translate/curseforge` 批量或单条翻译；超时或失败保留原文，不阻塞结果。
 - **聚合去重**：默认来源为“全部来源”，并行获取 Modrinth 与 CurseForge 首批结果，按 `slug`（缺省时按规范化名称）去重，再交替合并排序；用户也可单独选择 Modrinth 或 CurseForge。聚合窗口一次取首批（每来源最多 30 项），避免两套独立游标分页错位。
-- **下载镜像**：每个文件按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（MSLX 约定的 `/resources/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。
+- **下载镜像**：Android 本机安装器与 Rolithax Daemon 插件都按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（Modrinth `/resources/modrinth/...`、CurseForge `/resources/curseforge/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。整合包清单中的每个 `downloads` 候选都会逐一尝试，不再只使用第一个地址。
 - CurseForge 的 `gameVersions` 标签含 `Client`/`Server` 时用于判断服务端兼容性（仅 Client 为不兼容，含 Server 为兼容，都无标签按未知兼容处理）；搜索结果还会用 `latestFiles` 的服务端标签辅助“适配服务端”过滤（近似值，最终以文件级标签为准）。`releaseType` 1/2/3 映射为 release/beta/alpha；`fileDate` 作为发布时间；`downloadUrl` 为空或空白时按 fileId 构造 `edge.forgecdn.net/files/{id/1000}/{id%1000}/{fileName}`（余数不补零）。
-- CurseForge 当前只提供模组搜索、详情、版本与本地安装；`plugin`/`datapack` 仍只来自 Modrinth；云端 Daemon 安装由 Rolithax 插件处理，插件目前只支持 Modrinth。CurseForge 模组只能加入本机实例清单。
+- CurseForge 提供模组搜索、详情、版本与安装（`plugin`/`datapack` 仍只来自 Modrinth）：Android 本机实例由 app 安装器处理；Android 远端实例、Windows 与 Linux 客户端通过共享 KMP 客户端查询与解析；Daemon 侧由 Rolithax 插件（**v1.4.0+**）校验 CurseForge 元数据、依赖、SHA-1 与环境标签，并通过上述国内镜像下载。旧版插件会拒绝 CurseForge provider，因此界面会提示更新插件。
 - 服务端核心：MSLAPI 服务端核心接口（`mslapi:server-cores`）。
 - Modrinth v3 搜索使用 `facets`：`project_types`、`game_versions`、`loaders`；整合包实际加载器使用 `mrpack_loaders`。版本查询同时传 `loader_fields` 与 `loaders`，返回后再按目标实例过滤；很多项目同时属于 `mod` 与 `plugin`，解析类型优先采用当前请求分类或 `all_project_types`。
 - 浏览筛选可手动覆盖游戏版本/加载器，或恢复跟随目标实例；筛选只影响浏览。CurseForge 按加载器筛选时需要指定游戏版本，聚合搜索会对 CurseForge 项目按已有加载器/版本字段再做一次本地过滤。
@@ -35,7 +35,16 @@
   - 成功时 issues 包含 INFO：自动选择的版本（如“X 自动选择版本 …”）、自动补齐的必需依赖、回退选择说明；WARNING 用于 beta/alpha 或未知发布类型。
 - 打开清单（`reviewCart`）会自动解析并展示自动选择结果、自动补齐的依赖与问题列表；底部“安装到目标”在已解析通过后可用。点击“自动解析并安装”（或未解析时直接安装）会在安装前再次解析/使用本次解析结果；每次加入/移除/切换目标都会清空旧验证结果，避免使用过期决定。
 - 客户端需同步的模组清单只在解析成功后展示，复制内容使用实际解析出的版本号。
-- 安装仍由 `LocalResourceInstaller` 流式下载、校验、暂存、提交与失败回滚；云端实例提交给插件，保持 `gameVersion`/`loader` 与解析结果一致。
+- Android 本机数据包安装目录以实例根目录实际 `server.properties` 的 `level-name` 为准（缺失/空白才回退 `instance.json` 的 levelName，再回退 `world`），应用内 `server.properties` 编辑器改过存档名后也能正确落到 `<level-name>/datapacks/`。
+- 安装：Android 本机由 `LocalResourceInstaller` 流式下载、校验、暂存、提交与失败回滚；远端实例由客户端把解析出的 entries（含 provider）提交给插件，保持 `gameVersion`/`loader` 与解析结果一致。插件端会重新校验版本/依赖、校验摘要与长度，全部通过才提交文件。
+
+## 跨平台实现
+
+- **共享核心**：`shared/src/commonMain` 的 `ResourceResolver`（纯 Kotlin 自动解析器，Android 与桌面/Windows 共用）、`ResourceCenterV2Client`（Ktor：Modrinth/CurseForge 搜索与详情、统一去重、翻译、resolve）；`ResourceModels` 为公共模型。Android app 复用同一 `ResourceCenterV2Client` 的数据语义（Provider/镜像/Resolver 实现同源移植）。
+- **Android**：资源中心页面与 `ResourceCenterViewModel` 负责搜索、详情、目标选择、清单、解析与安装；本机与远端（经插件）均支持。
+- **Linux**：`desktop` 的 `DesktopController` + `Main.kt` 使用 `ResourceCenterV2Client`，具备搜索、详情页、清单、自动解析结果与确认安装；不再有 Modrinth 版本列表手选。
+- **Windows**：`shared/src/mingwX64Main` 桥新增 `resourceSearch`/`resourceDetail`/`resourceResolve`/`resourceInstallResolved` RPC；`windows/ServerResources.cs` 实现对应 WinUI 搜索、详情页、清单、自动解析与安装。
+- **Daemon 插件**：`ResourceInstallService` 接受 `provider=modrinth|curseforge`，CF 仅 mod；服务端重新读取公开元数据校验 gameVersion/loader/服务端环境/SHA-1/依赖后，按镜像候选下载。
 
 ## 缓存与刷新
 

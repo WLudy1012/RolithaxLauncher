@@ -65,7 +65,9 @@ fun sessionCall(
         val data = runBlocking {
             when (name) {
                 "downloadFile", "uploadFile" -> daemon.call(name, args)
-                "resourceInstall" -> withTimeout(90_000) { daemon.call(name, args) }
+                "resourceSearch", "resourceDetail" -> withTimeout(90_000) { daemon.call(name, args) }
+                "resourceResolve" -> withTimeout(180_000) { daemon.call(name, args) }
+                "resourceInstallResolved" -> withTimeout(90_000) { daemon.call(name, args) }
                 else -> withTimeout(30_000) { daemon.call(name, args) }
             }
         }
@@ -103,7 +105,7 @@ private fun failure(error: Exception, daemon: WindowsSession? = null): JsonObjec
     val message = when (error) {
         is SerializationException -> "请求或响应格式无效"
         is TimeoutCancellationException -> "请求超时"
-        is DaemonException, is IllegalArgumentException -> error.message ?: "请求无效"
+        is DaemonException, is IllegalArgumentException, is ResourceClientException -> error.message ?: "请求无效"
         else -> "请求失败，请检查连接或本地文件"
     }
     put("error", daemon?.redact(message) ?: message)

@@ -763,7 +763,7 @@ private class ResolutionSession(
 
     private fun describeError(error: Throwable): String {
         val raw = error.message?.trim().orEmpty()
-            .ifEmpty { error.javaClass.simpleName.ifEmpty { "未知错误" } }
+            .ifEmpty { "未知错误" }
         return raw.replace(WHITESPACE_REGEX, " ").take(200)
     }
 

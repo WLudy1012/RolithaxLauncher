@@ -290,7 +290,7 @@ fun ResourceCenterScreen(
         ModalBottomSheet(onDismissRequest = viewModel::hideTargetPicker) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text("选择安装目标", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("云端资源由 Daemon 直接下载，不会经过手机中转；CurseForge 资源当前仅支持本机实例。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("云端资源由 Daemon 直接下载，不会经过手机中转；CurseForge 远端安装需 Daemon 插件支持 CurseForge。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 when {
                     state.loadingTargets -> {
@@ -529,7 +529,7 @@ private fun ResourceDetailPage(
                     }
                     if (project.providerId == CURSEFORGE_PROVIDER_ID) {
                         Text(
-                            "CurseForge 资源当前支持安装到本机实例；服务端兼容性会按文件标签自动判断。",
+                            "CurseForge 模组可安装到本机或已更新插件的远端实例；服务端兼容性会按文件标签自动判断。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

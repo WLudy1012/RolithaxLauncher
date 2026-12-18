@@ -170,10 +170,10 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             val (version, loader) = if (ref.isLocal) {
                 withContext(Dispatchers.IO) {
                     val meta = LocalInstanceStore.load(getApplication(), ref.instanceId)
-                    meta?.coreVersion.orEmpty() to loaderFor(meta?.core.orEmpty())
+                    meta?.coreVersion.orEmpty() to parseTargetLoader(meta?.core.orEmpty())
                 }
             } else {
-                parseVersion(server.detail) to loaderFor(server.detail)
+                parseTargetVersion(server.detail) to parseTargetLoader(server.detail)
             }
             if (selectionId != serverSelectionId) return@launch
             _state.update {
@@ -262,10 +262,6 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             _state.update { it.copy(message = "无法确定资源来源") }
             return
         }
-        if (providerId == CURSEFORGE_PROVIDER_ID && ServerRef.fromCatalogKey(targetKey)?.isLocal != true) {
-            _state.update { it.copy(message = "CurseForge 模组目前支持安装到本机实例；请选择本机目标或使用 Modrinth 来源") }
-            return
-        }
         _state.update { it.copy(cartValidated = false, issues = emptyList(), resolvedCart = emptyList()) }
         viewModelScope.launch {
             try {
@@ -323,7 +319,7 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             _state.update { it.copy(showCart = true, message = "先选择要安装资源的实例") }
             return
         }
-        val targetIssues = targetMetadataIssues(snapshot, snapshot.cart)
+        val targetIssues = resourceTargetMetadataIssues(snapshot, snapshot.cart)
         if (targetIssues.isNotEmpty()) {
             resolveRequestId++
             resolveJob?.cancel()
@@ -401,11 +397,7 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             _state.update { it.copy(message = "购物清单为空") }
             return
         }
-        if (!target.isLocal && snapshot.cart.any { it.providerId == CURSEFORGE_PROVIDER_ID }) {
-            _state.update { it.copy(message = "请移除清单中的 CurseForge 模组，或选择本机实例安装") }
-            return
-        }
-        val targetIssues = targetMetadataIssues(snapshot, snapshot.cart)
+        val targetIssues = resourceTargetMetadataIssues(snapshot, snapshot.cart)
         if (targetIssues.isNotEmpty()) {
             _state.update {
                 it.copy(
@@ -580,27 +572,6 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun targetMetadataIssues(state: ResourceCenterUiState, entries: List<ResourceCartEntry>): List<ResourceIssue> {
-        val ids = entries.mapTo(linkedSetOf()) { it.project.id }
-        val issues = mutableListOf<ResourceIssue>()
-        if (state.gameVersion.isBlank()) {
-            issues += ResourceIssue(
-                ResourceIssue.Severity.BLOCKING,
-                "目标实例缺少 Minecraft 版本信息，无法自动选择兼容版本；请先确认实例核心版本后重试。",
-                ids,
-            )
-        }
-        val needsLoader = entries.any { it.project.type in setOf("mod", "plugin", "modpack") }
-        if (needsLoader && state.loader.isBlank()) {
-            issues += ResourceIssue(
-                ResourceIssue.Severity.BLOCKING,
-                "目标实例缺少加载器信息（如 Fabric/Forge/Paper），无法自动选择模组/插件/整合包版本。",
-                ids,
-            )
-        }
-        return issues
-    }
-
     private fun updateFilter() {
         val state = _state.value
         filter.value = ResourceFilter(
@@ -613,30 +584,57 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
         )
     }
 
-    private fun parseVersion(value: String): String = Regex("1\\.\\d+(?:\\.\\d+)?|26\\.\\d+(?:\\.\\d+)?")
-        .find(value)?.value.orEmpty()
-
-    private fun loaderFor(value: String): String {
-        val text = value.lowercase()
-        return when {
-            "neoforge" in text -> "neoforge"
-            "fabric" in text -> "fabric"
-            "quilt" in text -> "quilt"
-            "forge" in text -> "forge"
-            "folia" in text -> "folia"
-            "purpur" in text -> "purpur"
-            "paper" in text -> "paper"
-            "spigot" in text -> "spigot"
-            "bukkit" in text -> "bukkit"
-            "velocity" in text -> "velocity"
-            "waterfall" in text -> "waterfall"
-            "bungeecord" in text -> "bungeecord"
-            "sponge" in text -> "sponge"
-            else -> ""
-        }
-    }
-
     companion object {
         private const val MAX_REMOTE_POLLS = 6000
     }
+}
+
+/** 从实例展示串/核心文件名提取 Minecraft 版本；不把未识别值当通配。 */
+internal fun parseTargetVersion(value: String): String =
+    Regex("1\\.\\d+(?:\\.\\d+)?|26\\.\\d+(?:\\.\\d+)?").find(value)?.value.orEmpty()
+
+/** 从核心文件名/展示串识别加载器（优先更具体的 NeoForge 等）。 */
+internal fun parseTargetLoader(value: String): String {
+    val text = value.lowercase()
+    return when {
+        "neoforge" in text -> "neoforge"
+        "fabric" in text -> "fabric"
+        "quilt" in text -> "quilt"
+        "forge" in text -> "forge"
+        "folia" in text -> "folia"
+        "purpur" in text -> "purpur"
+        "paper" in text -> "paper"
+        "spigot" in text -> "spigot"
+        "bukkit" in text -> "bukkit"
+        "velocity" in text -> "velocity"
+        "waterfall" in text -> "waterfall"
+        "bungeecord" in text -> "bungeecord"
+        "sponge" in text -> "sponge"
+        else -> ""
+    }
+}
+
+/** 解析前的目标元数据守卫。数据包不要求 loader；空 gameVersion 一律阻断。 */
+internal fun resourceTargetMetadataIssues(
+    state: ResourceCenterUiState,
+    entries: List<ResourceCartEntry>,
+): List<ResourceIssue> {
+    val ids = entries.mapTo(linkedSetOf()) { it.project.id }
+    val issues = mutableListOf<ResourceIssue>()
+    if (state.gameVersion.isBlank()) {
+        issues += ResourceIssue(
+            ResourceIssue.Severity.BLOCKING,
+            "目标实例缺少 Minecraft 版本信息，无法自动选择兼容版本；请先确认实例核心版本后重试。",
+            ids,
+        )
+    }
+    val needsLoader = entries.any { it.project.type in setOf("mod", "plugin", "modpack") }
+    if (needsLoader && state.loader.isBlank()) {
+        issues += ResourceIssue(
+            ResourceIssue.Severity.BLOCKING,
+            "目标实例缺少加载器信息（如 Fabric/Forge/Paper），无法自动选择模组/插件/整合包版本。",
+            ids,
+        )
+    }
+    return issues
 }

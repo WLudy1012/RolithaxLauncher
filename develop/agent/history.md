@@ -28,6 +28,7 @@
 22. **CNB 桌面附件镜像**：CNB tag 流水线在 Release 创建后从 GitHub 下载 Windows/Linux 安装包，按 GitHub `SHA256SUMS.txt` 校验后上传为 CNB Release 附件；GitHub 不可达时跳过并告警，不影响 APK/JRE 发布。桌面端自动更新因此可从 CNB 完成，而不再受 GitHub 下载域限制。
 23. **质量审计修复批次**：Android 的 `server.properties` 仅在真正 404 时视为缺失，读取失败保留旧值并禁用保存；实例名消毒幂等并预留目录后缀，长名称不再死循环；本机启动传播取消/异常并收尾前台服务与唤醒锁；Shizuku 增强模式退出回同步覆盖除运行期暂存目录外的全部顶层条目并检查 tar 退出码。Windows 自动更新非强制下载可取消且不会静默安装，安装器启动失败保留对话框，元数据源全部不可用时报错而非“已是最新”，当前版本保留四段 Revision；Linux 更新归一化 `-Force` 当前版本、逐跳校验主机白名单并关闭响应体。桌面连接密钥缺失时仍可删除配置、退出确认不再被传输结束自动绕过、Schema 索引损坏可恢复、实例配置在对话框内校验、用户管理加载不再被 busy 门丢弃。验证以 Android/shared 单测、desktop 单测与 Windows 构建为准；Shizuku 与真实 Daemon 端到端仍需真机复测。
 24. **资源中心 CurseForge、镜像与自动决策**：参照 MSLX，CurseForge 通过 MSLAPI `v4/software/cf_token` 公共令牌与 MCIM 镜像接入，无用户 Key 也可检索；个人 Key 只发官方 API。Modrinth 官方 v3 失败回退 MCIM v2；搜索/详情接入 MCIM 中文摘要；下载候选统一为 MCIM → MSLMC 镜像 → 原始 CDN，逐候选校验主机、摘要与长度。默认“全部来源”并行聚合 Modrinth/CurseForge，按 slug/名称去重并交替合并。资源列表点击进入详情页，不再弹版本选择；购物清单只保存项目，统一下载前由纯 Kotlin `ResourceResolver` 解析：release 优先且发布时间新优先、递归补齐必需依赖、尊重固定版本、双向不兼容检查、同分类文件名冲突检测与 DFS 回溯；无解时返回空集和中文阻断原因，并在清单中展示自动选择/补齐/回退说明。CurseForge 当前支持模组与本机安装；云端 Daemon 安装仍由插件支持 Modrinth。真实网络冒烟验证了 MSLAPI 令牌 + MCIM CurseForge 搜索/详情/版本/自动解析 Lithium，及 Modrinth 镜像搜索/详情/版本；Android 模拟器实测“全部来源”合并列表、Fabric API 与 CurseForge Lithium 详情→清单自动解析→镜像下载校验→安装到本机实例成功。本轮同时修复更新下载取消竞态（唯一文件/任务代际）、服务端核心下载域名白名单、重置 API Key 的失效警告。审查后补修：详情合并保留列表分类（多类型 plugin 不再被当 mod 装进 mods/）、空 gameVersion/loader 不再当通配符（解析前阻断）、CurseForge fileId 直链余数不补零、跨 provider 依赖等价复用与不兼容匹配、slug 持久化（Room v4）、解析中清单变化复位状态、CF 与清单版本可读展示。
+25. **资源中心跨平台复核整改**：第 24 条中“仅 Android 本机/插件仅 Modrinth”的边界已解除。共享 `ResourceResolver` 移入 `shared/commonMain`，新增 `ResourceCenterV2Client`（Ktor：Modrinth 官方 v3→MCIM v2 镜像、CurseForge MSLAPI 公共令牌+MCIM 镜像→官方、聚合去重、详情、翻译与 resolve）；Linux Compose `DesktopController`/`Main.kt` 与 Windows 原生桥 + `ServerResources.cs` 完成来源选择、详情页、清单、自动解析与确认安装，移除手选版本/逐版本检查依赖旧流程。Rolithax 插件 v1.4.0（本地 `codex/remote-resource-v2`，`5490752`）支持远端 `provider=curseforge`（仅 mod）安装与依赖/环境/SHA-1 校验，对 CF 与 Modrinth 文件及整合包 manifest 全部 downloads 走 MCIM→MSLMC→原始 CDN 候选；Android 移除 CurseForge 仅本机限制，远端实例可提交 CF 模组。Android 数据包安装目录改为读取实例根实际 `server.properties` 的 `level-name`（缺失才回退 instance.json/world）。三份 README 同步修订。新增 shared 29、app 7（目标元数据/清单位置/数据包目录）、desktop 18（13 逻辑+5 Compose 渲染）测试与 Windows v2 bridge 离线/真实网络探针；最终构建实测模拟器 Fabric API、CF Lithium 与 Terralith（自动补齐 Lithostitched/Fabric API，落到自定义 `qa_custom_world/datapacks`）。
 
 ## 当前实现依据
 
@@ -36,7 +37,7 @@
 - Rolithax 插件中心移至 WebPanel 一级菜单；插件支持按功能开关扩展 API，实例图标支持 Media Scoped Token，最低 Daemon 版本为 1.7.3。
 - 代码、资源和 Native 库已完成 Rolithax 命名（`RolithaxUi`、`DaemonApi`、`librolithaxvm.so` 等）。保留的 `mslx`/`MSLX` 标识均为外部契约或兼容读取：插件路由、`mslxp1:` 配对前缀、`MSLX://` 协议 URI、Keystore 别名、CI 变量 `MSLX_MAVEN_*`，以及导入时仍接受的旧备份魔数 `MSLX-BACKUP`（新备份使用 `RLTX-BACKUP` 和 `.rlxb`）。
 - 当前本机引擎包含进程内 JVM 和 Shizuku 增强模式，运行时、实例和资源安装均以当前源码为准。
-- Android 资源中心默认聚合 Modrinth 与 CurseForge 模组并去重，支持 MSLAPI 核心接口；详情页无手动版本选择，安装前由 `ResourceResolver` 自动解析与回溯。Modrinth 官方 v3 与 MCIM v2 镜像、CurseForge 公共令牌/MCIM 镜像、MCIM/MSLMC 下载镜像与官方回退均已接入；公开令牌不落盘、不记日志，个人 Key 只发官方 API。
+- Android、Windows 与 Linux 资源中心默认聚合 Modrinth 与 CurseForge 模组并去重，支持 MSLAPI 核心接口；详情页无手动版本选择，安装前由共享 `ResourceResolver` 自动解析与回溯。Modrinth 官方 v3 与 MCIM v2 镜像、CurseForge 公共令牌/MCIM 镜像、MCIM/MSLMC 下载镜像与官方回退均已接入；公开令牌不落盘、不记日志，个人 Key 只发官方 API。远端 CurseForge 安装需要 Rolithax Daemon 插件 v1.4.0+。
 - Android 与 Windows 的连接选择器并列提供 MSLX Daemon、MCSL Future、MCSManager 10 和 Pterodactyl。三种第三方面板共用协议适配，支持实例列表、电源和原始控制台。 [设置与验证范围](remote-panels.md)
 - Windows 工作区使用 WinUI 3 的 Fluent 控件、系统主题和 DPI 缩放。控制台、文件、设置和插件从同一个实例工作区进入，远端操作保留节点和实例身份。
 - Android 与 WinUI 3 提供独立的 Schema 插件中心。SDK 3 增加本地缓存的媒体、原生组合控件、版本预检、MCDR 文件动作和 Worker 预设任务。插件按实例绑定和授权，已有 SDK 1、2 包仍可导入。 [格式与授权](rolithax-schema.md)
@@ -55,7 +56,7 @@
 - 跨设备加密备份恢复、旧版本迁移、异常中断后的临时文件清理。
 - MSLAPI、Modrinth 和插件服务端返回数据的真实兼容性；本地编译不能替代接口实测。
 - 三种第三方面板的真实部署连接、实例管理与控制台；CurseForge 公共令牌/MCIM 镜像与镜像下载已在模拟器和真实网络验证，真机网络环境仍需复测。 [第三方面板](remote-panels.md) [资源中心](resource-center.md)
-- Windows 和 Linux 桌面与真实 Daemon 的连接、实例控制、文件与属性编辑、资源安装、系统密钥库存取及窗口交互仍需在对应平台和服务端环境进行端到端验收。
+- Windows 和 Linux 桌面与真实 Daemon 的连接、实例控制、文件与属性编辑、系统密钥库存取及窗口交互仍需在对应平台和服务端环境进行端到端验收。资源中心方面，Windows 原生桥与共享客户端已通过真实网络探针（Modrinth/CurseForge 搜索、详情、自动解析）；Linux Compose 通过逻辑与渲染测试；桌面端经真实 Daemon + 插件 v1.4.0 的端到端文件落盘仍待对应平台验收。
 - Schema 3 的真实 MCDR 部署、视频播放和 Worker 独立低权限账户部署仍需运行验证。
 - HarmonyOS NEXT 已验证 ARM64 领域库与 N-API 桥交叉链接，HAP 打包、设备安装和真实 Daemon 交互仍需华为 SDK 与设备环境。
 

@@ -56,8 +56,8 @@ internal fun ResourceProviderSelector(
         Text(
             text = when (providerId) {
                 ALL_PROVIDERS_ID -> "整合 Modrinth 与 CurseForge，按 slug 自动去重；下载优先走国内镜像，失败回退官方源。"
-                CURSEFORGE_PROVIDER_ID -> if (curseForgeKeyConfigured) "已配置个人 API Key（仅发送官方 API）；CurseForge 资源可安装到本机实例。"
-                else "CurseForge 已通过 MSLAPI 公共令牌与国内镜像接入，可直接检索；资源可安装到本机实例。"
+                CURSEFORGE_PROVIDER_ID -> if (curseForgeKeyConfigured) "已配置个人 API Key（仅发送官方 API）；CurseForge 模组可安装到本机或已更新插件的远端实例。"
+                else "CurseForge 已通过 MSLAPI 公共令牌与国内镜像接入，可直接检索；模组可安装到本机或已更新插件的远端实例。"
                 else -> "Modrinth 官方接口优先，失败时自动回退国内镜像；下载自动尝试国内镜像。"
             },
             style = MaterialTheme.typography.bodySmall,
