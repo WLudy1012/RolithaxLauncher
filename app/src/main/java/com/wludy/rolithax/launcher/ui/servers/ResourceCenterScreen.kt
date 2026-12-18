@@ -488,6 +488,22 @@ private fun ResourceDetailPage(
                     if (project.summary.isNotBlank()) {
                         Text(project.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // 主操作固定在详情首屏：长介绍（最多 20,000 字符）不应把加入/移除清单藏到页面底部。
+                    if (inCart) {
+                        OutlinedButton(onClick = onRemove, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                            Text("从安装清单移除")
+                        }
+                        Text(
+                            "已在清单中；版本会在统一下载时自动解析。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                    } else {
+                        Button(onClick = onAdd, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                            Text("加入安装清单")
+                        }
+                    }
                     when {
                         state.detailError != null -> InlineRefreshError("详情加载失败", state.detailError.orEmpty(), onRetry)
                         state.detailLoading -> Row(
@@ -554,25 +570,6 @@ private fun ResourceDetailPage(
                         state.detailError != null -> Text("资源介绍加载失败，可点击上方“重试”。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else -> Text("该来源没有提供更多介绍。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-            }
-        }
-        item("detail-action") {
-            if (inCart) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = onRemove, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                        Text("从安装清单移除")
-                    }
-                    Text(
-                        "已在清单中；版本会在统一下载时自动解析。",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    )
-                }
-            } else {
-                Button(onClick = onAdd, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                    Text("加入安装清单")
                 }
             }
         }

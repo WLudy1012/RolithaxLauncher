@@ -7,7 +7,7 @@
 ## 数据来源与镜像
 
 - **Modrinth**：官方 v3 API 优先；官方请求失败时回退 MCIM 的 Modrinth v2 镜像（`mod.mcimirror.top/modrinth/v2`）。v2 镜像缺少 v3 新字段时兼容解析 `all_project_types`、`versions`、`categories`，并执行本地兼容性过滤。注意 v2 版本响应没有版本级 `environment`，回退路径只能依赖项目级服务端标记与版本级 `loaders`/`game_versions`；纯客户端项目仍会被项目级 `serverCompatible` 拦截。
-- **CurseForge**：无需用户配置 Key。通过 MSLAPI `GET /v4/software/cf_token` 获取公共令牌（Base64，解码后仅作为 `x-api-key` 请求头发送）并缓存 12 小时（401/403 清除缓存，失败 30 秒短路）；优先走 MCIM CurseForge 镜像（`mod.mcimirror.top/curseforge/v1`），失败回退官方 `api.curseforge.com`。用户自行配置的 Key 只发送给官方 API，绝不发送给镜像；有个人 Key 时官方优先，失败后可回退公共令牌镜像。令牌只是请求头，不写入日志、错误文案或配置。项目详情与介绍在镜像返回 404 时不提前终止，保留同一令牌继续回退官方 API；两条路由都失败才向详情页抛错供重试，不静默降级为“没有介绍”。
+- **CurseForge**：无需用户配置 Key。通过 MSLAPI `GET /v4/software/cf_token` 获取公共令牌（Base64，解码后仅作为 `x-api-key` 请求头发送）并缓存 12 小时（401/403 清除缓存，失败 30 秒短路）；优先走 MCIM CurseForge 镜像（`mod.mcimirror.top/curseforge/v1`），失败回退官方 `api.curseforge.com`。用户自行配置的 Key 只发送给官方 API，绝不发送给镜像；有个人 Key 时官方优先，失败后可回退公共令牌镜像。令牌只是请求头，不写入日志、错误文案或配置。项目详情在镜像 404 后继续回退官方；介绍请求只有在两条路由都明确 404（或 200 但无内容）时才视为“确认无介绍”并降级为空，5xx/网络失败/令牌异常等其他双路由失败必须抛错供详情页重试，不能显示成该来源没有介绍。
 - **中文简介**：搜索/详情通过 MCIM 的 `translate/modrinth`、`translate/curseforge` 批量或单条翻译；超时或失败保留原文，不阻塞结果。
 - **聚合去重**：默认来源为“全部来源”，并行获取 Modrinth 与 CurseForge 首批结果，按 `slug`（缺省时按规范化名称）去重，再交替合并排序；用户也可单独选择 Modrinth 或 CurseForge。聚合窗口一次取首批（每来源最多 30 项），避免两套独立游标分页错位。
 - **下载镜像**：Android 本机安装器与 Rolithax Daemon 插件都按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（Modrinth `/resources/modrinth/...`、CurseForge `/resources/curseforge/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。整合包清单中的每个 `downloads` 候选都会逐一尝试，不再只使用第一个地址。
@@ -19,7 +19,7 @@
 
 ## 详情页
 
-点击列表资源进入独立详情页（非版本选择弹窗）：展示封面、名称、作者、来源、下载量、标签、简介、完整介绍（CurseForge HTML / Modrinth Markdown 会转为安全纯文本，不渲染远程 HTML）、安装目标与当前游戏版本/加载器，并可加入/移出安装清单。Android 详情页还可更换目标实例；Windows/Linux 在资源页顶部选择目标版本与加载器。详情按需加载，失败保留已有摘要并显示重试；快速切换资源时旧请求不能覆盖当前详情。
+点击列表资源进入独立详情页（非版本选择弹窗）：展示封面、名称、作者、来源、下载量、标签、简介、完整介绍（CurseForge HTML / Modrinth Markdown 会转为安全纯文本，不渲染远程 HTML）、安装目标与当前游戏版本/加载器，并可加入/移出安装清单。Android、Windows 与 Linux 都把“加入安装清单/移出清单”主操作放在详情首屏顶部（完整介绍之前），长介绍无需滚到底即可操作。Android 详情页还可更换目标实例；Windows/Linux 在资源页顶部选择目标版本与加载器。详情按需加载，失败保留已有摘要并显示重试；快速切换资源时旧请求不能覆盖当前详情；介绍加载失败不显示“暂无介绍”。
 
 ## 自动解析与安装决策
 

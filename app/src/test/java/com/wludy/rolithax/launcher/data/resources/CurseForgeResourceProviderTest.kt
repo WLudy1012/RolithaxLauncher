@@ -377,6 +377,39 @@ class CurseForgeResourceProviderTest {
     }
 
     @Test
+    fun projectDescriptionServerErrorOnBothRoutesIsThrownForDetailRetry() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(json(projectBody()))
+            cluster.mirror.enqueue(MockResponse().setResponseCode(503))
+            cluster.official.enqueue(MockResponse().setResponseCode(503))
+            val provider = cluster.provider()
+            val error = runCatching { provider.project("31") }.exceptionOrNull()
+            assertNotNull("介绍双路由 5xx 不得静默降级为空介绍", error)
+            val message = error!!.message.orEmpty()
+            assertTrue(message, message.contains("503") || message.contains("暂时不可用"))
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(1, cluster.official.requestCount)
+        }
+    }
+
+    @Test
+    fun projectDescriptionConfirmedNotFoundOnBothRoutesDegradesToNull() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(json(projectBody()))
+            cluster.mirror.enqueue(MockResponse().setResponseCode(404))
+            cluster.official.enqueue(MockResponse().setResponseCode(404))
+            val provider = cluster.provider()
+            val project = requireNotNull(provider.project("31"))
+            assertEquals("Example mod", project.name)
+            assertNull(project.description)
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(1, cluster.official.requestCount)
+        }
+    }
+
+    @Test
     fun projectErrorsReportReadableFailureWithoutLeakingToken() = runBlocking {
         Cluster().use { cluster ->
             cluster.msl.enqueue(tokenResponse())

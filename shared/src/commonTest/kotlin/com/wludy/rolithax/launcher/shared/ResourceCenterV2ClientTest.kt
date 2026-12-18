@@ -296,6 +296,74 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
+    fun curseForgeDetailDescriptionBothRoutesServerErrorIsThrownForRetry() = runTest {
+        val requests = mutableListOf<String>()
+        val projectJson = """{"data":{"id":31,"classId":6,"name":"Example mod","slug":"example-mod","summary":"English summary",
+            "downloadCount":50,"authors":[{"name":"Alice"}],"dateModified":"2025-02-02T00:00:00Z",
+            "latestFilesIndexes":[{"gameVersion":"1.21.4","modLoader":6}],
+            "latestFiles":[{"gameVersions":["1.21.4","NeoForge","Server"]}]}}"""
+        val http = HttpClient(MockEngine { request ->
+            val key = "${request.url.host}${request.url.encodedPath}"
+            requests += key
+            when {
+                request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                key == "mod.mcimirror.top/curseforge/v1/mods/31" -> respond(projectJson)
+                key == "mod.mcimirror.top/curseforge/v1/mods/31/description" -> respond("", HttpStatusCode.ServiceUnavailable)
+                key == "api.curseforge.com/v1/mods/31/description" -> respond("", HttpStatusCode.ServiceUnavailable)
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val listItem = ResourceProject(
+                id = "31", name = "List name", summary = "List summary", author = "List author", iconUrl = null,
+                downloads = 10, updatedAt = "2025-01-01", type = "mod", loaders = listOf("neoforge"),
+                gameVersions = listOf("1.21.4"), serverCompatible = true, providerId = "curseforge", slug = "example-mod",
+            )
+            val error = assertFailsWith<ResourceClientException> { client.detail(listItem) }
+            assertTrue(error.message.orEmpty().contains("503"), "介绍双路由 503 不得被静默吞掉：${error.message}")
+            assertTrue(requests.contains("mod.mcimirror.top/curseforge/v1/mods/31/description"))
+            assertTrue(requests.contains("api.curseforge.com/v1/mods/31/description"))
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun curseForgeDetailDescriptionConfirmedNotFoundOnBothRoutesDegradesToNull() = runTest {
+        val projectJson = """{"data":{"id":31,"classId":6,"name":"Example mod","slug":"example-mod","summary":"English summary",
+            "downloadCount":50,"authors":[{"name":"Alice"}],"dateModified":"2025-02-02T00:00:00Z",
+            "latestFilesIndexes":[{"gameVersion":"1.21.4","modLoader":6}],
+            "latestFiles":[{"gameVersions":["1.21.4","NeoForge","Server"]}]}}"""
+        val http = HttpClient(MockEngine { request ->
+            when {
+                request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/31" -> respond(projectJson)
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath.endsWith("/description") ->
+                    respond("", HttpStatusCode.NotFound)
+                request.url.host == "api.curseforge.com" && request.url.encodedPath.endsWith("/description") ->
+                    respond("", HttpStatusCode.NotFound)
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val listItem = ResourceProject(
+                id = "31", name = "List name", summary = "List summary", author = "List author", iconUrl = null,
+                downloads = 10, updatedAt = "2025-01-01", type = "mod", loaders = listOf("neoforge"),
+                gameVersions = listOf("1.21.4"), serverCompatible = true, providerId = "curseforge", slug = "example-mod",
+            )
+            val detail = client.detail(listItem)
+            assertEquals("Example mod", detail.name)
+            assertEquals(null, detail.description)
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun modrinthSearchFallsBackToV2MirrorFiltersLocallyAndDeduplicates() = runTest {
         val hosts = mutableListOf<String>()
         var mirrorFacets = ""

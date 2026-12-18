@@ -18,6 +18,9 @@ private enum class CurseForgeRoute(val label: String, val baseUrl: String) {
     OFFICIAL("CurseForge 官方 API ", CURSEFORGE_API_BASE),
 }
 
+/** 所有候选路由都明确返回 404：仅这种“确认无内容”场景允许调用方降级。 */
+private class CurseForgeAllNotFound(message: String) : ResourceClientException(message)
+
 private fun curseForgeHttpReason(route: CurseForgeRoute, status: Int): String = when (status) {
     401, 403 -> if (route == CurseForgeRoute.MIRROR) {
         "拒绝请求（HTTP $status），公共令牌可能已失效，请稍后重试"
@@ -84,7 +87,8 @@ internal class CurseForgeV2Remote(
             }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Throwable) {
+        } catch (_: CurseForgeAllNotFound) {
+            // 只有两条路由都明确 404（确认没有介绍）才降级；5xx/网络失败必须抛给详情页重试。
             null
         }
         return project.copy(
@@ -141,8 +145,15 @@ internal class CurseForgeV2Remote(
         val failures = mutableListOf<String>()
         var token: String? = null
         var retriedWithFreshToken = false
+        var sawNotFound = false
+        var sawNonNotFoundFailure = false
         while (true) {
-            val current = token ?: fetchToken(failures) ?: break
+            val fetched = token ?: fetchToken(failures)?.also { token = it }
+            if (fetched == null) {
+                sawNonNotFoundFailure = true
+                break
+            }
+            val current = fetched
             token = current
             var unauthorized = false
             for (route in CurseForgeRoute.values()) {
@@ -153,6 +164,7 @@ internal class CurseForgeV2Remote(
                 } catch (error: Throwable) {
                     if (error is ResourceHttpException && error.status == 404 && notFoundIsFinal) throw error
                     val status = (error as? ResourceHttpException)?.status
+                    if (status == 404) sawNotFound = true else sawNonNotFoundFailure = true
                     if (status == 401 || status == 403) {
                         tokens.invalidate(current)
                         unauthorized = true
@@ -162,9 +174,16 @@ internal class CurseForgeV2Remote(
             }
             if (!unauthorized || retriedWithFreshToken) break
             retriedWithFreshToken = true
-            val fresh = fetchToken(failures) ?: break
+            val fresh = fetchToken(failures)
+            if (fresh == null) {
+                sawNonNotFoundFailure = true
+                break
+            }
             if (fresh == current) break
             token = fresh
+        }
+        if (sawNotFound && !sawNonNotFoundFailure) {
+            throw CurseForgeAllNotFound(failures.joinToString("；").ifEmpty { "CurseForge 未找到资源（HTTP 404）" })
         }
         throw ResourceClientException(failures.joinToString("；").ifEmpty { "CurseForge 请求失败" })
     }

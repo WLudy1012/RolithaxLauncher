@@ -104,11 +104,12 @@ internal class CurseForgeResourceProvider(
         val project = body.data?.toDomain() ?: return null
         val description = try {
             requestWithFallback(notFoundIsFinal = false) { cfApi, key, route ->
-                cfApi.description(key, id).requireBody(route).data
+                cfApi.description(key, id).requireBody(route, notFound = true).data
             }
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Throwable) {
+        } catch (_: CurseForgeAllRoutesNotFound) {
+            // 只有两条路由都明确 404（确认没有介绍）才降级；5xx/网络失败必须抛给详情页重试。
             null
         }
         val summary = translatedSummaries(listOf(id))[id]?.takeIf(String::isNotBlank) ?: project.summary
@@ -153,6 +154,8 @@ internal class CurseForgeResourceProvider(
     ): T {
         val userKey = readUserKey()?.trim()?.takeIf(String::isNotEmpty)
         val failures = mutableListOf<String>()
+        var sawNotFound = false
+        var sawNonNotFoundFailure = false
 
         suspend fun attempt(route: Route, targetApi: CurseForgeApi, key: String, keyKind: KeyKind): T? = try {
             block(targetApi, key, route)
@@ -160,9 +163,11 @@ internal class CurseForgeResourceProvider(
             throw error
         } catch (error: CurseForgeNotFound) {
             if (notFoundIsFinal) throw error
+            sawNotFound = true
             failures += describeFailure(route, error)
             null
         } catch (error: Throwable) {
+            sawNonNotFoundFailure = true
             val status = (error as? CurseForgeHttpException)?.status
             if (keyKind == KeyKind.PUBLIC && (status == 401 || status == 403)) publicTokens?.invalidate(key)
             failures += describeFailure(route, error)
@@ -179,6 +184,7 @@ internal class CurseForgeResourceProvider(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
+                sawNonNotFoundFailure = true
                 failures += error.message?.takeIf(String::isNotBlank) ?: "CurseForge 公共令牌不可用"
                 null
             }
@@ -192,9 +198,11 @@ internal class CurseForgeResourceProvider(
             }
         }
         if (tokenSource == null && mirrorApi != null) {
+            sawNonNotFoundFailure = true
             failures += "镜像回退不可用：缺少 CurseForge 公共令牌"
         }
         if (failures.isEmpty()) throw IllegalStateException("请先在资源来源中配置 CurseForge API Key")
+        if (sawNotFound && !sawNonNotFoundFailure) throw CurseForgeAllRoutesNotFound(failures)
         throw IllegalStateException(failures.joinToString("；"))
     }
 
@@ -401,6 +409,10 @@ private enum class Route(val label: String) {
 private enum class KeyKind { USER, PUBLIC }
 
 private class CurseForgeNotFound : RuntimeException()
+
+/** 两条路由都明确返回 404：仅这种“确认无介绍”场景允许调用方降级为空描述。 */
+private class CurseForgeAllRoutesNotFound(private val failures: List<String>) :
+    RuntimeException(failures.joinToString("；"))
 
 private class CurseForgeHttpException(val status: Int, message: String) : RuntimeException(message)
 
