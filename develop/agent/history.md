@@ -26,6 +26,7 @@
 20. **CNB 工作流对齐**：CNB tag 流水线只由 `v*` 触发，Beta 发布为预发布且不占用 latest，正式版只有当前 tag 为最高正式 tag 时才设置 latest（重建旧 tag 不回退 latest）；附件按 `SHA256SUMS.txt` 动态收集并在上传后逐个 HEAD 校验。插件 CNB 发布固定检出 MSLX v1.7.3、补齐 Worker 压缩包与 ZIP 根目录 README，main 校验补前端类型检查/构建与 Worker 编译；GitHub 发布不再跳过 Beta 的 CNB 同步。
 21. **桌面端自动更新**：Windows 客户端启动检查 GitHub → CNB 的正式版元数据，展示发布说明，下载安装包并校验 SHA-256 后以静默参数运行 Inno Setup 完成原地升级；设置页可手动检查，`-Force` 版本不可跳过。Linux 客户端自动检查并下载校验 Linux 归档到下载目录，提示解压替换（运行中的安装目录不自动覆盖）。发布构建分别通过 `-p:Version` 与 `-ProlithaxVersion` 注入版本号。
 22. **CNB 桌面附件镜像**：CNB tag 流水线在 Release 创建后从 GitHub 下载 Windows/Linux 安装包，按 GitHub `SHA256SUMS.txt` 校验后上传为 CNB Release 附件；GitHub 不可达时跳过并告警，不影响 APK/JRE 发布。桌面端自动更新因此可从 CNB 完成，而不再受 GitHub 下载域限制。
+23. **质量审计修复批次**：Android 的 `server.properties` 仅在真正 404 时视为缺失，读取失败保留旧值并禁用保存；实例名消毒幂等并预留目录后缀，长名称不再死循环；本机启动传播取消/异常并收尾前台服务与唤醒锁；Shizuku 增强模式退出回同步覆盖除运行期暂存目录外的全部顶层条目并检查 tar 退出码。Windows 自动更新非强制下载可取消且不会静默安装，安装器启动失败保留对话框，元数据源全部不可用时报错而非“已是最新”，当前版本保留四段 Revision；Linux 更新归一化 `-Force` 当前版本、逐跳校验主机白名单并关闭响应体。桌面连接密钥缺失时仍可删除配置、退出确认不再被传输结束自动绕过、Schema 索引损坏可恢复、实例配置在对话框内校验、用户管理加载不再被 busy 门丢弃。验证以 Android/shared 单测、desktop 单测与 Windows 构建为准；Shizuku 与真实 Daemon 端到端仍需真机复测。
 
 ## 当前实现依据
 
