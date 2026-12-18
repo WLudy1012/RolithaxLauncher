@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -311,14 +312,47 @@ class CurseForgeResourceProviderTest {
     }
 
     @Test
-    fun projectNotFoundReturnsNullWithoutTryingOfficial() = runBlocking {
+    fun projectDetailFallsBackToOfficialWhenMirrorReturns404() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            // 项目详情：MCIM 缺项返回 404，官方 API 有数据。
+            cluster.mirror.enqueue(MockResponse().setResponseCode(404))
+            cluster.official.enqueue(json(projectBody()))
+            // 描述：镜像同样 404，继续回退官方描述。
+            cluster.mirror.enqueue(MockResponse().setResponseCode(404))
+            cluster.official.enqueue(json("""{"data":"<p>Official description</p>"}"""))
+
+            val provider = cluster.provider()
+            val project = requireNotNull(provider.project("31"))
+            assertEquals("Example mod", project.name)
+            assertEquals("English summary", project.summary)
+            assertEquals("<p>Official description</p>", project.description)
+            assertEquals("example-mod", project.slug)
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(2, cluster.official.requestCount)
+            assertEquals(1, cluster.msl.requestCount)
+
+            val detailRequest = cluster.official.takeRequest()
+            assertEquals("/v1/mods/31", detailRequest.requestUrl?.encodedPath)
+            assertEquals(listOf(PUBLIC_TOKEN), detailRequest.headers.values("x-api-key"))
+            val descriptionRequest = cluster.official.takeRequest()
+            assertEquals("/v1/mods/31/description", descriptionRequest.requestUrl?.encodedPath)
+            assertEquals(listOf(PUBLIC_TOKEN), descriptionRequest.headers.values("x-api-key"))
+        }
+    }
+
+    @Test
+    fun projectNotFoundOnlyAfterBothMirrorAndOfficialReturn404() = runBlocking {
         Cluster().use { cluster ->
             cluster.msl.enqueue(tokenResponse())
             cluster.mirror.enqueue(MockResponse().setResponseCode(404))
+            cluster.official.enqueue(MockResponse().setResponseCode(404))
             val provider = cluster.provider()
-            assertNull(provider.project("404"))
+            val error = runCatching { provider.project("404") }.exceptionOrNull()
+            assertNotNull("两条路由均 404 时应抛错，避免详情静默降级为无介绍", error)
+            assertTrue(error!!.message.orEmpty().contains("404"))
             assertEquals(1, cluster.mirror.requestCount)
-            assertEquals(0, cluster.official.requestCount)
+            assertEquals(1, cluster.official.requestCount)
             assertEquals(1, cluster.msl.requestCount)
         }
     }

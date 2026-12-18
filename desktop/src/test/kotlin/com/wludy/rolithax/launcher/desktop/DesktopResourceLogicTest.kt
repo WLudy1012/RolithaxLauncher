@@ -128,8 +128,10 @@ class DesktopResourceLogicTest {
         assertEquals(1, resourceTargetBlockingIssues("1.21.1", "", listOf(mod)).size)
         assertEquals(1, resourceTargetBlockingIssues("", "fabric", listOf(mod)).size)
         assertTrue(resourceTargetBlockingIssues("1.21.1", "fabric", listOf(mod)).isEmpty())
-        // 原版实例的数据包也需要非空加载器，因为 Daemon 安装接口要求 loader 非空。
-        assertEquals(1, resourceTargetBlockingIssues("1.21.1", "", listOf(datapack)).size)
+        // 纯数据包不需要加载器；混入模组/插件/整合包时仍必须有加载器。
+        assertTrue(resourceTargetBlockingIssues("1.21.1", "", listOf(datapack)).isEmpty())
+        assertTrue(resourceTargetBlockingIssues("", "", listOf(datapack)).any { it.message.contains("Minecraft 版本") })
+        assertEquals(1, resourceTargetBlockingIssues("1.21.1", "", listOf(datapack, mod)).size)
         assertTrue(resourceTargetBlockingIssues("1.21.1", "vanilla", listOf(datapack)).isEmpty())
 
         val blocked = blockedResolution(bothMissing)

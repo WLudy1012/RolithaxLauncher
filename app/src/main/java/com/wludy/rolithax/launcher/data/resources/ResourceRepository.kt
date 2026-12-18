@@ -101,7 +101,7 @@ class ResourceRepository(
     suspend fun details(project: ResourceProject): ResourceProject {
         val providerId = project.providerId?.takeIf(String::isNotBlank) ?: error("资源来源缺失")
         val detail = providerFor(providerId).project(project.id)
-            ?: return project.copy(providerId = providerId)
+            ?: error("未找到资源详情（${project.name.ifBlank { project.id }}）")
         return mergeProjectDetail(project, detail, providerId)
     }
 

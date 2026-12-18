@@ -88,6 +88,10 @@ class ResourceCenterV2ClientTest {
             val fabricOnly = client.search("rail line", "mod", "1.21.4", "fabric", providerId = "curseforge")
             assertEquals(listOf("31"), fabricOnly.map { it.id })
             assertEquals("4", searchRequests.last().url.parameters["modLoaderType"])
+
+            // CF 项目级 serverCompatible 只是 latestFiles 近似值，搜索阶段不能据此隐藏；留给解析器按文件级标签判断。
+            val serverOnly = client.search("rail line", "mod", "1.21.4", "neoforge", providerId = "curseforge", serverOnly = true)
+            assertEquals(listOf("31", "32"), serverOnly.map { it.id })
         } finally {
             client.close()
             http.close()
@@ -241,6 +245,50 @@ class ResourceCenterV2ClientTest {
             assertTrue(detail.description.orEmpty().startsWith("<p>xxx"))
             assertTrue(detailRequests.contains("api.curseforge.com/v1/mods/31/description"))
             assertFalse(detailRequests.any { it.contains("api.curseforge.com/v1/mods/31") && !it.endsWith("/description") })
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun curseForgeDetailFallsBackToOfficialWhenMirrorProjectAndDescriptionReturn404() = runTest {
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            val key = "${request.url.host}${request.url.encodedPath}"
+            requests += key
+            when {
+                request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                request.url.host == "mod.mcimirror.top" -> respond("", HttpStatusCode.NotFound)
+                request.url.host == "api.curseforge.com" && request.url.encodedPath == "/v1/mods/31" -> respond(
+                    """{"data":{"id":31,"classId":6,"name":"Example mod","slug":"example-mod","summary":"English summary",
+                        "downloadCount":50,"authors":[{"name":"Alice"}],"logo":{"thumbnailUrl":"https://cdn.example/detail-logo.png"},
+                        "dateModified":"2025-02-02T00:00:00Z","latestFilesIndexes":[{"gameVersion":"1.21.4","modLoader":6}],
+                        "latestFiles":[{"gameVersions":["1.21.4","NeoForge","Server"]}]}}""",
+                )
+                request.url.host == "api.curseforge.com" && request.url.encodedPath == "/v1/mods/31/description" ->
+                    respond("""{"data":"<p>Official description</p>"}""")
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val listItem = ResourceProject(
+                id = "31", name = "List name", summary = "List summary", author = "List author", iconUrl = null,
+                downloads = 10, updatedAt = "2025-01-01", type = "mod", loaders = listOf("neoforge"),
+                gameVersions = listOf("1.21.4"), serverCompatible = true, providerId = "curseforge", slug = "example-mod",
+            )
+            val detail = client.detail(listItem)
+            assertEquals("Example mod", detail.name)
+            assertEquals("English summary", detail.summary)
+            assertEquals("<p>Official description</p>", detail.description)
+            assertEquals("example-mod", detail.slug)
+            assertEquals("curseforge", detail.providerId)
+            // 镜像的项目详情与描述都 404 后，均应继续回退官方 API，而不是提前失败或静默丢弃介绍。
+            assertTrue(requests.contains("mod.mcimirror.top/curseforge/v1/mods/31"))
+            assertTrue(requests.contains("mod.mcimirror.top/curseforge/v1/mods/31/description"))
+            assertTrue(requests.contains("api.curseforge.com/v1/mods/31"))
+            assertTrue(requests.contains("api.curseforge.com/v1/mods/31/description"))
         } finally {
             client.close()
             http.close()

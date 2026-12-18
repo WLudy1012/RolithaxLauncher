@@ -326,6 +326,17 @@ private class ResolutionSession(
             serverCompatible = true,
             providerId = target.providerId,
         )
+        // 根清单可能只有数据包而不需要 loader；若其必需依赖是模组/插件等，没有 loader 时不能把空值当通配。
+        if (loader.isBlank() && type != "datapack") {
+            return CandidateSource(
+                project = carrier,
+                displayName = displayName,
+                type = type,
+                projectServerBlocked = false,
+                candidates = emptyList(),
+                projectError = "目标实例缺少加载器信息，无法判断该资源所需的兼容版本",
+            )
+        }
         if (projectError != null) {
             return CandidateSource(
                 project = carrier,
@@ -347,7 +358,10 @@ private class ResolutionSession(
                 versionsError = versionsLookup.description,
             )
         }
-        val projectServerBlocked = knownProject?.serverCompatible == false
+        // CurseForge 的项目级 serverCompatible 只是 latestFiles 的近似值；不能据此短路，
+        // 必须继续查询版本并按每个文件的 Client/Server 标签判断（旧版可能仍兼容服务端）。
+        val projectServerBlocked = knownProject?.serverCompatible == false &&
+            !target.providerId.equals("curseforge", ignoreCase = true)
         val compatible = if (projectServerBlocked) {
             emptyList()
         } else {
@@ -417,7 +431,11 @@ private class ResolutionSession(
                         rootSpecs.values.any { it.providerId != providerId }
                     val targetTokens = if (!hasOtherProvider) emptySet() else when (val depProject = fetchProject(providerId, lookup.projectId)) {
                         is Lookup.Present -> depProject.value?.let(::identityTokens).orEmpty()
-                        is Lookup.Failed -> emptySet()
+                        // 身份查询失败不能 fail-open：否则可能漏掉跨来源等价项目的冲突。
+                        is Lookup.Failed -> return Failure(
+                            "无法检查 ${name} 的不兼容依赖：读取等价项目 ${lookup.projectId} 的身份失败（${depProject.description}）",
+                            setOf(projectId, lookup.projectId),
+                        )
                     }
                     incompatibilities += Incompatibility(
                         targetKey = targetKey,
@@ -509,7 +527,11 @@ private class ResolutionSession(
         val hasOtherProvider = rootSpecs.values.any { it.providerId != providerId } || state.assigned.values.any { it.providerId != providerId }
         val dependencyProject = if (!hasOtherProvider) null else when (val lookup = fetchProject(providerId, targetProjectId, parentType)) {
             is Lookup.Present -> lookup.value
-            is Lookup.Failed -> null
+            // 跨来源等价身份无法确认时必须阻断，不能继续把另一来源的同一资源重复加入计划。
+            is Lookup.Failed -> return Failure(
+                "无法确认 ${parentName} 的必需依赖 ${targetProjectId} 是否已由另一来源等价资源满足（${lookup.description}）",
+                setOf(parentProjectId, targetProjectId),
+            )
         }
         val dependencyTokens = dependencyProject?.let(::identityTokens).orEmpty()
         val duplicate = if (dependencyTokens.isNotEmpty()) {

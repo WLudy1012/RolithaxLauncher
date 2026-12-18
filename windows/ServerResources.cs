@@ -139,8 +139,9 @@ public sealed partial class MainWindow
         {
             var versionText = version.Text.Trim();
             var loaderText = loader.Text.Trim();
-            warning.Message = ResourceTargetWarningMessage(server, versionText, loaderText);
-            warning.IsOpen = versionText.Length == 0 || loaderText.Length == 0;
+            var needsLoader = type.SelectedIndex != 3;
+            warning.Message = ResourceTargetWarningMessage(server, versionText, needsLoader ? loaderText : "datapack");
+            warning.IsOpen = versionText.Length == 0 || (needsLoader && loaderText.Length == 0);
         }
         void Sync()
         {
@@ -169,7 +170,7 @@ public sealed partial class MainWindow
             if (state.Search is { } current)
                 UpdateResourceQuery(state, current with { GameVersion = parsedVersion, Loader = parsedLoader });
             ShowResources(node, server);
-            var incomplete = parsedVersion.Length == 0 || parsedLoader.Length == 0;
+            var incomplete = parsedVersion.Length == 0 || (state.Search?.Type != "datapack" && parsedLoader.Length == 0);
             Notice(incomplete ? "实例目标识别不完整，请手动填写缺失的版本或加载器。" : "已恢复实例目标。",
                 incomplete ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
         });
@@ -322,7 +323,8 @@ public sealed partial class MainWindow
         var root = new StackPanel { Spacing = 8 };
         root.Children.Add(Section("安装清单",
             Secondary($"共 {state.Cart.Count} 项  ·  目标：Minecraft {(version.Length > 0 ? version : "未填写")}  ·  加载器 {(loader.Length > 0 ? loader : "未填写")}")));
-        if (version.Length == 0 || loader.Length == 0)
+        var needsLoader = state.Cart.Any(cartItem => cartItem.Type != "datapack");
+        if (version.Length == 0 || (needsLoader && loader.Length == 0))
             root.Children.Add(ResourceTargetWarning(server, version, loader));
         if (state.Cart.Count == 0)
         {
@@ -352,7 +354,7 @@ public sealed partial class MainWindow
             }
         }
 
-        var resolveButton = Button("自动解析并安装", () => RunAsync(() => ResolveResourceCartAsync(node, server, state)),
+        var resolveButton = Button("自动解析", () => RunAsync(() => ResolveResourceCartAsync(node, server, state)),
             accent: state.Resolution is null && state.ResolveError is null);
         resolveButton.IsEnabled = !ResourceLocked(state);
         root.Children.Add(Actions(resolveButton));
@@ -477,7 +479,8 @@ public sealed partial class MainWindow
     {
         if (state.Search is not { } criteria)
             return;
-        if (criteria.GameVersion.Length == 0 || criteria.Loader.Length == 0)
+        var needsLoader = criteria.Type != "datapack";
+        if (criteria.GameVersion.Length == 0 || (needsLoader && criteria.Loader.Length == 0))
             throw new DaemonException("请先填写 Minecraft 版本和加载器，再搜索资源。");
         if (criteria.ProviderId == "curseforge" && criteria.Type != "mod")
             throw new DaemonException("CurseForge 仅提供模组搜索，请选择“全部来源”或“Modrinth”，或将类型切换为模组。");
@@ -604,7 +607,8 @@ public sealed partial class MainWindow
             return;
         var version = criteria.GameVersion.Trim();
         var loader = criteria.Loader.Trim().ToLowerInvariant();
-        if (version.Length == 0 || loader.Length == 0)
+        var needsLoader = state.Cart.Any(cartItem => cartItem.Type != "datapack");
+        if (version.Length == 0 || (needsLoader && loader.Length == 0))
             throw new DaemonException("请先填写 Minecraft 版本和加载器；缺少目标信息时无法自动解析兼容版本。");
         if (state.Cart.Count == 0)
             throw new DaemonException("安装清单为空，请先从资源详情将资源加入安装清单。");
@@ -671,7 +675,8 @@ public sealed partial class MainWindow
             return;
         var version = criteria.GameVersion.Trim();
         var loader = criteria.Loader.Trim().ToLowerInvariant();
-        if (version.Length == 0 || loader.Length == 0)
+        var needsLoader = state.Cart.Any(cartItem => cartItem.Type != "datapack");
+        if (version.Length == 0 || (needsLoader && loader.Length == 0))
             throw new DaemonException("请先填写 Minecraft 版本和加载器，再确认安装。");
         if (state.Resolving || state.Installing || HasActiveResourceTask(state))
             throw new DaemonException("当前有正在进行的解析或安装任务，请等待完成或取消后再操作。");
@@ -681,7 +686,7 @@ public sealed partial class MainWindow
             InvalidateResourceResolution(state);
             if (IsResourceViewActive(node, server))
                 ShowResources(node, server);
-            throw new DaemonException("解析结果已失效：目标版本、加载器或安装清单已变更，请重新“自动解析并安装”。");
+            throw new DaemonException("解析结果已失效：目标版本、加载器或安装清单已变更，请重新“自动解析”。");
         }
         var entries = resolution.Field("entries").Items();
         var blocked = ResolutionBlocked(resolution, resolution.Field("issues").Items());

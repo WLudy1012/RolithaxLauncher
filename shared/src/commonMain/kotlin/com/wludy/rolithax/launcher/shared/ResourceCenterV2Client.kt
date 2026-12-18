@@ -77,8 +77,12 @@ class ResourceCenterV2Client(
         if (limit <= 0) return emptyList()
         val window = maxOf(limit.coerceAtMost(MAX_SEARCH_LIMIT), AGGREGATE_PER_PROVIDER_LIMIT).coerceAtMost(MAX_SEARCH_LIMIT)
         val predicate: (ResourceProject) -> Boolean = { project ->
+            // CF 项目级 serverCompatible 仅来自 latestFiles 近似值；不能据此在搜索阶段隐藏项目，
+            // 最终由解析器按文件级 Client/Server 标签判断并回溯。
+            val serverAllowed = !serverOnly || project.serverCompatible ||
+                project.providerId.equals(CURSEFORGE_PROVIDER_ID, ignoreCase = true)
             matchesResourceSearchFilter(project, normalizedType, gameVersion, loader) &&
-                (!serverOnly || project.serverCompatible)
+                serverAllowed
         }
         return when (normalizedProvider) {
             MODRINTH_PROVIDER_ID -> {

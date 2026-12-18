@@ -64,7 +64,8 @@ internal class CurseForgeV2Remote(
     suspend fun project(projectId: String, includeDescription: Boolean): ResourceProject? {
         val id = projectId.trim().toIntOrNull()?.takeIf { it > 0 } ?: return null
         val body = try {
-            withFallback { route, token -> get(route, token, "mods/$id") }
+            // 详情是镜像可能缺项的场景：MCIM 404 只代表该镜像没有此项目，必须继续回退官方 API。
+            withFallback(notFoundIsFinal = false) { route, token -> get(route, token, "mods/$id") }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: ResourceHttpException) {

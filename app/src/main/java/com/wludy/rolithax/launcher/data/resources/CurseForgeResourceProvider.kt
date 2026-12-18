@@ -94,7 +94,8 @@ internal class CurseForgeResourceProvider(
     override suspend fun project(projectId: String): ResourceProject? {
         val id = projectId.toIntOrNull()?.takeIf { it > 0 } ?: return null
         val body = try {
-            requestWithFallback { cfApi, key, route ->
+            // 详情镜像 404 可能只是 MCIM 缺项，继续回退官方 API；只有两条路由都失败才抛错供详情页重试。
+            requestWithFallback(notFoundIsFinal = false) { cfApi, key, route ->
                 cfApi.project(key, id).requireBody(route, notFound = true)
             }
         } catch (_: CurseForgeNotFound) {

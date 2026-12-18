@@ -38,7 +38,7 @@ internal fun parseResourceTarget(core: String?): ResourceTarget {
     return ResourceTarget(version, loader)
 }
 
-/** 目标版本与加载器都必须填写：Daemon 安装接口要求两者非空。 */
+/** 目标版本必须填写；模组/插件/整合包必须有加载器，纯数据包允许无加载器（与 shared Resolver 一致）。 */
 internal fun resourceTargetBlockingIssues(
     gameVersion: String,
     loader: String,
@@ -53,10 +53,11 @@ internal fun resourceTargetBlockingIssues(
             ids,
         )
     }
-    if (loader.isBlank()) {
+    val needsLoader = cart.any { it.type.trim().lowercase() in setOf("mod", "plugin", "modpack") }
+    if (needsLoader && loader.isBlank()) {
         issues += ResourceIssue(
             ResourceIssue.Severity.BLOCKING,
-            "请填写目标加载器（例如 fabric、paper；原版可填 vanilla）后再自动解析。",
+            "请填写目标加载器（例如 fabric、paper）后再自动解析模组、插件或整合包；纯数据包可留空。",
             ids,
         )
     }

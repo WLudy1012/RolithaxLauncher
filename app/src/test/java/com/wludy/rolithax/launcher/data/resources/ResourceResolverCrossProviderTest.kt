@@ -55,9 +55,12 @@ class ResourceResolverCrossProviderTest {
     private class Catalog(
         private val projects: Map<String, ResourceProject>,
         private val versions: Map<String, List<ResourceVersion>>,
+        private val failKeys: Set<String> = emptySet(),
     ) : ResourceCatalog {
-        override suspend fun project(providerId: String, projectId: String): ResourceProject? =
-            projects["$providerId:$projectId"]
+        override suspend fun project(providerId: String, projectId: String): ResourceProject? {
+            if ("$providerId:$projectId" in failKeys) error("模拟身份查询失败")
+            return projects["$providerId:$projectId"]
+        }
 
         override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
             versions["$providerId:${project.id}"].orEmpty()
@@ -148,5 +151,96 @@ class ResourceResolverCrossProviderTest {
         assertTrue(result.issues.toString(), !result.blocked)
         assertEquals(listOf("a", "P1OZGk5p"), result.entries.map { it.project.id })
         assertEquals("plugin", result.entries.first { it.project.id == "P1OZGk5p" }.project.type)
+    }
+
+    @Test
+    fun requiredDependencyIdentityLookupFailureBlocksInsteadOfDuplicatingResource(): Unit = runBlocking {
+        val app = project("a", "modrinth", "app", "App")
+        val cfRoot = project("999", "curseforge", "other", "Other")
+        val dep = project("dep", "modrinth", "lithium", "Lithium")
+        val catalog = Catalog(
+            projects = mapOf("modrinth:a" to app, "curseforge:999" to cfRoot, "modrinth:dep" to dep),
+            versions = mapOf(
+                "modrinth:a" to listOf(version("a1", listOf(ResourceDependency("dep", null, "required")))),
+                "curseforge:999" to listOf(version("b1", fileName = "other-cf.jar")),
+                "modrinth:dep" to listOf(version("d1")),
+            ),
+            failKeys = setOf("modrinth:dep"),
+        )
+        val result = ResourceResolver(catalog).resolve(
+            listOf(entry(app, "modrinth"), entry(cfRoot, "curseforge")),
+            "1.21.1",
+            "fabric",
+        )
+        assertTrue("身份查询失败时必须阻断", result.blocked)
+        assertTrue(result.entries.isEmpty())
+        assertTrue(
+            result.issues.toString(),
+            result.issues.any { it.severity == ResourceIssue.Severity.BLOCKING && it.message.contains("无法确认") },
+        )
+    }
+
+    @Test
+    fun incompatibleDependencyIdentityLookupFailureBlocksInsteadOfSkippingConflictCheck(): Unit = runBlocking {
+        val app = project("a", "modrinth", "app", "App")
+        val cfRoot = project("999", "curseforge", "sodium", "Sodium")
+        val catalog = Catalog(
+            projects = mapOf("modrinth:a" to app, "curseforge:999" to cfRoot),
+            versions = mapOf(
+                "modrinth:a" to listOf(version("a1", listOf(ResourceDependency("x", null, "incompatible")))),
+                "curseforge:999" to listOf(version("b1", fileName = "sodium-cf.jar")),
+            ),
+            failKeys = setOf("modrinth:x"),
+        )
+        val result = ResourceResolver(catalog).resolve(
+            listOf(entry(app, "modrinth"), entry(cfRoot, "curseforge")),
+            "1.21.1",
+            "fabric",
+        )
+        assertTrue("不兼容身份查询失败时必须阻断", result.blocked)
+        assertTrue(result.entries.isEmpty())
+        assertTrue(
+            result.issues.toString(),
+            result.issues.any { it.severity == ResourceIssue.Severity.BLOCKING && it.message.contains("无法检查") },
+        )
+    }
+
+    @Test
+    fun curseForgeApproximateProjectServerFlagDoesNotShortCircuitFileLevelSelection(): Unit = runBlocking {
+        // latestFiles 近似值可能为 false，但旧文件仍带 Server 标签；必须继续按文件级过滤并回溯。
+        val project = project("238222", "curseforge", "jei", "Just Enough Items")
+            .copy(serverCompatible = false)
+        val newestClientOnly = version("v2", fileName = "jei-2.jar")
+            .copy(serverCompatible = false, publishedAt = "2026-02-01T00:00:00Z")
+        val olderServer = version("v1", fileName = "jei-1.jar")
+            .copy(serverCompatible = true, publishedAt = "2026-01-01T00:00:00Z")
+        val catalog = Catalog(
+            projects = mapOf("curseforge:238222" to project),
+            versions = mapOf("curseforge:238222" to listOf(newestClientOnly, olderServer)),
+        )
+        val result = ResourceResolver(catalog).resolve(
+            listOf(entry(project, "curseforge")),
+            "1.21.1",
+            "fabric",
+        )
+        assertTrue(result.issues.toString(), !result.blocked)
+        assertEquals("v1", result.entries.single().version.id)
+    }
+
+    @Test
+    fun datapackWithoutLoaderCannotSilentlyResolveModDependencyAcrossLoaders(): Unit = runBlocking {
+        val datapack = project("dp", "modrinth", "pack", "Pack", type = "datapack")
+        val lib = project("lib", "modrinth", "lib", "Lib", type = "mod")
+        val catalog = Catalog(
+            projects = mapOf("modrinth:dp" to datapack, "modrinth:lib" to lib),
+            versions = mapOf(
+                "modrinth:dp" to listOf(version("dp1", listOf(ResourceDependency("lib", null, "required")))),
+                "modrinth:lib" to listOf(version("lib1")),
+            ),
+        )
+        val result = ResourceResolver(catalog).resolve(listOf(entry(datapack, "modrinth")), "1.21.1", "")
+        assertTrue("缺少 loader 时不应为数据包的模组依赖任意选择加载器版本", result.blocked)
+        assertTrue(result.entries.isEmpty())
+        assertTrue(result.issues.toString(), result.issues.toString().contains("加载器"))
     }
 }
