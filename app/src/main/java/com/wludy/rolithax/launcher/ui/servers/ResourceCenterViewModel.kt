@@ -196,7 +196,7 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
                     issues = emptyList(),
                     cartValidated = false,
                     validatingCart = false,
-                    message = if (it.cart.isNotEmpty()) "已切换目标实例，清单已清空" else it.message,
+                    message = if (it.cart.isNotEmpty()) "已切换目标实例" else it.message,
                 )
             }
             resolveRequestId++
@@ -281,7 +281,16 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
                 repository.addToCart(targetKey, project.copy(providerId = providerId))
                 val cart = repository.cart(targetKey)
                 _state.update {
-                    if (it.selectedServerKey == targetKey) it.copy(cart = cart, message = "已加入安装清单：${project.name}") else it
+                    if (it.selectedServerKey == targetKey) {
+                        // 购物清单已变化：之前基于旧清单的自动解析结果必须失效，避免安装旧集合或漏装新项。
+                        it.copy(
+                            cart = cart,
+                            resolvedCart = emptyList(),
+                            issues = emptyList(),
+                            cartValidated = false,
+                            message = "已加入安装清单：${project.name}",
+                        )
+                    } else it
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -299,7 +308,11 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             try {
                 repository.removeFromCart(key, providerId, projectId)
                 val cart = repository.cart(key)
-                _state.update { if (it.selectedServerKey == key) it.copy(cart = cart) else it }
+                _state.update {
+                    if (it.selectedServerKey == key) {
+                        it.copy(cart = cart, resolvedCart = emptyList(), issues = emptyList(), cartValidated = false)
+                    } else it
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -319,6 +332,22 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             _state.update { it.copy(showCart = true, message = "先选择要安装资源的实例") }
             return
         }
+        val targetIssues = targetMetadataIssues(snapshot, snapshot.cart)
+        if (targetIssues.isNotEmpty()) {
+            resolveRequestId++
+            resolveJob?.cancel()
+            _state.update {
+                it.copy(
+                    showCart = true,
+                    validatingCart = false,
+                    cartValidated = true,
+                    resolvedCart = emptyList(),
+                    issues = targetIssues,
+                    message = null,
+                )
+            }
+            return
+        }
         val requestId = ++resolveRequestId
         resolveJob?.cancel()
         _state.update {
@@ -335,7 +364,10 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             try {
                 val resolution = repository.resolveCart(snapshot.cart, snapshot.gameVersion, snapshot.loader)
                 if (requestId != resolveRequestId) return@launch
-                if (_state.value.selectedServerKey != targetKey || _state.value.cart != snapshot.cart) return@launch
+                if (_state.value.selectedServerKey != targetKey || _state.value.cart != snapshot.cart) {
+                    _state.update { it.copy(validatingCart = false, cartValidated = false) }
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         resolvedCart = resolution.entries,
@@ -380,6 +412,21 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
         }
         if (!target.isLocal && snapshot.cart.any { it.providerId == CURSEFORGE_PROVIDER_ID }) {
             _state.update { it.copy(message = "请移除清单中的 CurseForge 模组，或选择本机实例安装") }
+            return
+        }
+        val targetIssues = targetMetadataIssues(snapshot, snapshot.cart)
+        if (targetIssues.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    showCart = true,
+                    installing = false,
+                    validatingCart = false,
+                    cartValidated = true,
+                    resolvedCart = emptyList(),
+                    issues = targetIssues,
+                    message = "目标实例信息不完整，未开始安装",
+                )
+            }
             return
         }
         resolveRequestId++
@@ -534,6 +581,27 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             val cart = repository.cart(key)
             _state.update { if (it.selectedServerKey == key) it.copy(cart = cart) else it }
         }
+    }
+
+    private fun targetMetadataIssues(state: ResourceCenterUiState, entries: List<ResourceCartEntry>): List<ResourceIssue> {
+        val ids = entries.mapTo(linkedSetOf()) { it.project.id }
+        val issues = mutableListOf<ResourceIssue>()
+        if (state.gameVersion.isBlank()) {
+            issues += ResourceIssue(
+                ResourceIssue.Severity.BLOCKING,
+                "目标实例缺少 Minecraft 版本信息，无法自动选择兼容版本；请先确认实例核心版本后重试。",
+                ids,
+            )
+        }
+        val needsLoader = entries.any { it.project.type in setOf("mod", "plugin", "modpack") }
+        if (needsLoader && state.loader.isBlank()) {
+            issues += ResourceIssue(
+                ResourceIssue.Severity.BLOCKING,
+                "目标实例缺少加载器信息（如 Fabric/Forge/Paper），无法自动选择模组/插件/整合包版本。",
+                ids,
+            )
+        }
+        return issues
     }
 
     private fun updateFilter() {

@@ -60,7 +60,7 @@ object ResourceMirrors {
         ).distinct()
     }
 
-    /** 由 fileId 构造 CurseForge 官方直链：/files/{id/1000}/{id%1000 三位}/{fileName}。 */
+    /** 由 fileId 构造 CurseForge 官方直链：/files/{id/1000}/{id%1000}/{fileName}（余数不补零）。 */
     fun curseforgeDirectUrl(fileId: Long, fileName: String): String? {
         if (fileId <= 0 || !isSafeResourceFileName(fileName)) return null
         val (a, b) = curseForgePath(fileId)
@@ -130,7 +130,7 @@ object ResourceMirrors {
     }
 
     private fun curseForgePath(fileId: Long): Pair<String, String> =
-        (fileId / 1000).toString() to (fileId % 1000).toString().padStart(3, '0')
+        (fileId / 1000).toString() to (fileId % 1000).toString()
 
     private fun urlFromSegments(host: String, segments: List<String>): String =
         HttpUrl.Builder()

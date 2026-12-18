@@ -292,10 +292,12 @@ internal data class CurseForgeProject(
     val dateModified: String?,
     val latestFilesIndexes: List<CurseForgeFileIndex>?,
     val slug: String? = null,
+    val latestFiles: List<CurseForgeFile>? = null,
 ) {
     fun toDomain(): ResourceProject? {
         if (classId != MODS_CLASS || id <= 0 || name.isNullOrBlank()) return null
         val indexes = latestFilesIndexes.orEmpty()
+        val latest = latestFiles.orEmpty()
         return ResourceProject(
             id = id.toString(),
             name = name,
@@ -307,7 +309,9 @@ internal data class CurseForgeProject(
             type = "mod",
             loaders = indexes.mapNotNull { file -> loaders.entries.firstOrNull { it.value == file.modLoader }?.key }.distinct(),
             gameVersions = indexes.mapNotNull { it.gameVersion }.distinct(),
-            serverCompatible = true,
+            // 搜索结果的 latestFiles 带 Client/Server 环境标签：全部为仅客户端时，默认“适配服务端”即可过滤。
+            // 无 latestFiles/无标签时保持未知兼容（true），最终由版本级标签与解析器决定。
+            serverCompatible = if (latest.isEmpty()) true else latest.any { fileTagsServerCompatible(it.gameVersions.orEmpty()) },
             providerId = CURSEFORGE_PROVIDER_ID,
             slug = slug?.takeIf(String::isNotBlank),
         )
@@ -340,12 +344,11 @@ internal data class CurseForgeFile(
             digest.value?.takeIf { digest.algo == 1 && sha1Pattern.matches(it) }
         } ?: return null
         val tags = gameVersions.orEmpty()
-        val hasServerTag = tags.any { it.equals("Server", ignoreCase = true) }
-        val hasClientTag = tags.any { it.equals("Client", ignoreCase = true) }
         return ResourceVersion(
             id = id.toString(),
             name = displayName?.takeIf(String::isNotBlank) ?: name,
-            number = id.toString(),
+            // 稳定键是 id；number 用可读展示名，避免自动决策提示只显示数字 fileId。
+            number = displayName?.takeIf(String::isNotBlank) ?: name,
             gameVersions = tags.filter { releaseVersion.matches(it) }.distinct(),
             loaders = tags.map { it.lowercase() }.filter { it in loaders }.distinct(),
             files = listOf(ResourceFile(name, url, "sha1:$hash", fileLength, primary = true)),
@@ -358,7 +361,7 @@ internal data class CurseForgeFile(
                 }
                 ResourceDependency(it.modId.toString(), null, type)
             },
-            serverCompatible = !hasClientTag || hasServerTag,
+            serverCompatible = fileTagsServerCompatible(tags),
             publishedAt = fileDate?.takeIf(String::isNotBlank),
             releaseType = when (releaseType) {
                 1 -> "release"
@@ -382,6 +385,12 @@ internal data class CurseForgeFile(
 
 internal data class CurseForgeHash(val algo: Int, val value: String?)
 internal data class CurseForgeDependency(val modId: Int, val relationType: Int)
+
+private fun fileTagsServerCompatible(tags: List<String>): Boolean {
+    val hasServerTag = tags.any { it.equals("Server", ignoreCase = true) }
+    val hasClientTag = tags.any { it.equals("Client", ignoreCase = true) }
+    return !hasClientTag || hasServerTag
+}
 
 private enum class Route(val label: String) {
     OFFICIAL("CurseForge 官方 API"),

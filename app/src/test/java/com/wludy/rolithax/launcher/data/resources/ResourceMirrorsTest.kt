@@ -127,9 +127,10 @@ class ResourceMirrorsTest {
     }
 
     @Test
-    fun curseForgeDirectUrlUsesThreeDigitRemainder() {
+    fun curseForgeDirectUrlUsesRawRemainderWithoutZeroPadding() {
         assertEquals("https://edge.forgecdn.net/files/1234/567/mod.jar", ResourceMirrors.curseforgeDirectUrl(1234567L, "mod.jar"))
-        assertEquals("https://edge.forgecdn.net/files/0/042/My%20Mod.jar", ResourceMirrors.curseforgeDirectUrl(42L, "My Mod.jar"))
+        assertEquals("https://edge.forgecdn.net/files/0/42/My%20Mod.jar", ResourceMirrors.curseforgeDirectUrl(42L, "My Mod.jar"))
+        assertEquals("https://edge.forgecdn.net/files/7947/43/mod.jar", ResourceMirrors.curseforgeDirectUrl(7947043L, "mod.jar"))
         assertNull(ResourceMirrors.curseforgeDirectUrl(0L, "mod.jar"))
         assertNull(ResourceMirrors.curseforgeDirectUrl(42L, "../evil.jar"))
     }
@@ -146,9 +147,9 @@ class ResourceMirrorsTest {
         )
         assertEquals(
             listOf(
-                "https://mod.mcimirror.top/files/0/042/mod.jar",
-                "https://v2.mirrors.mslmc.cn/resources/curseforge/0/042/mod.jar",
-                "https://edge.forgecdn.net/files/0/042/mod.jar",
+                "https://mod.mcimirror.top/files/0/42/mod.jar",
+                "https://v2.mirrors.mslmc.cn/resources/curseforge/0/42/mod.jar",
+                "https://edge.forgecdn.net/files/0/42/mod.jar",
             ),
             ResourceMirrors.curseforgeDownloadUrls("", 42L, "mod.jar"),
         )

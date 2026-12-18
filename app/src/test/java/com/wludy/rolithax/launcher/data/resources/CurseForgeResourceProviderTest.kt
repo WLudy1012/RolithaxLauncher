@@ -405,7 +405,7 @@ class CurseForgeResourceProviderTest {
             assertEquals("2025-02-03T04:05:06Z", clientOnly.publishedAt)
             assertFalse(clientOnly.serverCompatible)
             assertEquals(listOf("fabric"), clientOnly.loaders)
-            assertEquals("https://edge.forgecdn.net/files/1/002/mod-2.0.jar", clientOnly.files.single().url)
+            assertEquals("https://edge.forgecdn.net/files/1/2/mod-2.0.jar", clientOnly.files.single().url)
             assertEquals(200L, clientOnly.files.single().size)
 
             val unknown = versions[2]
@@ -429,7 +429,7 @@ class CurseForgeResourceProviderTest {
     fun versionsFilterByGameVersionAndLoaderAndKeepPaging() = runBlocking {
         val sha1 = "b".repeat(40)
         fun file(id: Int, version: String, loader: String): String {
-            val path = "${id / 1000}/${(id % 1000).toString().padStart(3, '0')}"
+            val path = "${id / 1000}/${id % 1000}"
             return """{"id":$id,"displayName":"Mod $id","fileName":"mod-$id.jar","downloadUrl":"https://edge.forgecdn.net/files/$path/mod-$id.jar","fileLength":100,"isAvailable":true,"gameVersions":["$version","$loader","Server"],"hashes":[{"algo":1,"value":"$sha1"}],"dependencies":[],"fileDate":null,"releaseType":1}"""
         }
         MockWebServer().use { server ->

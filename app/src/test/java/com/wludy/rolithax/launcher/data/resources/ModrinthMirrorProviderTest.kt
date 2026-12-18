@@ -126,6 +126,22 @@ class ModrinthMirrorProviderTest {
         }
     }
 
+    @Test
+    fun mixedModPluginProjectDetailInfersPluginTypeFromPluginLoaders(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""
+                {"id":"hXiIvTyT","project_types":["mod","plugin"],"slug":"worldedit","title":"WorldEdit",
+                 "summary":"In-game map editor","description":"Long body","author":"enginehub","downloads":100,
+                 "loaders":["bukkit","paper","spigot"],"game_versions":["1.21.1"],
+                 "environment":["server_only"],"server_side":"required","client_side":"unsupported"}
+            """.trimIndent()))
+            val provider = ModrinthResourceProvider(api(server))
+            val project = requireNotNull(provider.project("hXiIvTyT"))
+            assertEquals("plugin", project.type)
+            assertEquals("worldedit", project.slug)
+        }
+    }
+
     private fun api(server: MockWebServer): ModrinthApi = Retrofit.Builder()
         .baseUrl(server.url("/"))
         .addConverterFactory(GsonConverterFactory.create())

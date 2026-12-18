@@ -74,6 +74,16 @@ private class ResolutionSession(
     suspend fun resolve(requests: List<ResourceCartEntry>): ResourceResolution {
         val dedupeIssues = buildRoots(requests)
         if (rootKeys.isEmpty()) return ResourceResolution(emptyList(), dedupeIssues)
+        val targetIssues = buildList {
+            if (gameVersion.isBlank()) {
+                add(ResourceIssue(BLOCKING, "目标实例缺少 Minecraft 版本信息，无法自动选择兼容版本；请先确认实例核心版本后重试", rootIds()))
+            }
+            val needsLoader = rootSpecs.values.any { it.project.type in setOf("mod", "plugin", "modpack") }
+            if (needsLoader && loader.isBlank()) {
+                add(ResourceIssue(BLOCKING, "目标实例缺少加载器信息（如 Fabric/Forge/Paper），无法自动选择模组/插件/整合包版本", rootIds()))
+            }
+        }
+        if (targetIssues.isNotEmpty()) return ResourceResolution(emptyList(), dedupeIssues + targetIssues)
         if (rootKeys.size > maxProjects) {
             return ResourceResolution(
                 entries = emptyList(),
@@ -398,17 +408,25 @@ private class ResolutionSession(
                 is DependencyLookup.Found -> {
                     val targetKey = resourceKey(providerId, lookup.projectId)
                     if (targetKey == key) continue
+                    // 单来源清单不需要为未选中的不兼容目标做额外项目查询；仅跨来源时解析 slug/名称等价。
+                    val hasOtherProvider = state.assigned.values.any { it.providerId != providerId } ||
+                        rootSpecs.values.any { it.providerId != providerId }
+                    val targetTokens = if (!hasOtherProvider) emptySet() else when (val depProject = fetchProject(providerId, lookup.projectId)) {
+                        is Lookup.Present -> depProject.value?.let(::identityTokens).orEmpty()
+                        is Lookup.Failed -> emptySet()
+                    }
                     incompatibilities += Incompatibility(
                         targetKey = targetKey,
                         targetVersionId = dependency.versionId?.takeIf { it.isNotBlank() },
                         ownerProviderId = providerId,
+                        targetTokens = targetTokens,
                     )
                 }
             }
         }
         for (incompatibility in incompatibilities) {
             val conflict = state.assigned.values.firstOrNull {
-                it.key != key && incompatibility.matches(it.key, it.providerId, it.version.id)
+                it.key != key && incompatibility.matches(it.key, it.providerId, it.version.id, identityTokens(it.project))
             }
             if (conflict != null) {
                 return Failure("${name} 与 ${conflict.projectName} 不兼容", setOf(projectId, conflict.projectId))
@@ -416,7 +434,7 @@ private class ResolutionSession(
         }
         for (existing in state.assigned.values) {
             if (existing.key == key) continue
-            if (existing.incompatibilities.any { it.matches(key, providerId, candidate.id) }) {
+            if (existing.incompatibilities.any { it.matches(key, providerId, candidate.id, identityTokens(project)) }) {
                 return Failure("${existing.projectName} 与 ${name} 不兼容", setOf(existing.projectId, projectId))
             }
         }
@@ -480,6 +498,46 @@ private class ResolutionSession(
                     "版本约束冲突：${parentName} 需要 ${parentName} 的版本 ${fixedVersionId}，但已选择版本 ${versionLabel(candidate)}",
                     setOf(parentProjectId),
                 )
+            }
+            return null
+        }
+        // 跨 provider 等价资源：清单里已选中同 slug/名称的根或依赖时复用，不再重复安装另一来源的同一模组。
+        val dependencyProject = when (val lookup = fetchProject(providerId, targetProjectId)) {
+            is Lookup.Present -> lookup.value
+            is Lookup.Failed -> null
+        }
+        val dependencyTokens = dependencyProject?.let(::identityTokens).orEmpty()
+        val duplicate = if (dependencyTokens.isNotEmpty()) {
+            state.assigned.values.firstOrNull {
+                it.key != parent.key && identityTokens(it.project).any(dependencyTokens::contains)
+            }
+        } else null
+        if (duplicate != null) {
+            if (fixedVersionId != null &&
+                (duplicate.providerId != providerId || duplicate.version.id != fixedVersionId)
+            ) {
+                return Failure(
+                    "版本约束冲突：${parentName} 需要 ${duplicate.projectName} 的版本 $fixedVersionId，" +
+                        "但清单中已选择${if (duplicate.providerId != providerId) "另一来源的" else ""} ${duplicate.projectName}（${versionLabel(duplicate.version)}）",
+                    setOf(parentProjectId, duplicate.projectId),
+                )
+            }
+            state.requiredBy.getOrPut(duplicate.key) { LinkedHashSet() } += parentProjectId.ifBlank { parent.key }
+            return null
+        }
+        val equivalentRoot = if (dependencyTokens.isNotEmpty()) {
+            rootSpecs.values.firstOrNull {
+                it.key != parent.key && identityTokens(it.project).any(dependencyTokens::contains)
+            }
+        } else null
+        if (equivalentRoot != null) {
+            val rootKey = equivalentRoot.key
+            state.requiredBy.getOrPut(rootKey) { LinkedHashSet() } += parentProjectId.ifBlank { parent.key }
+            if (fixedVersionId != null) {
+                val list = state.constraints.getOrPut(rootKey) { ArrayList() }
+                if (list.none { it.parentKey == parent.key && it.versionId == fixedVersionId && it.parentProjectId == parentProjectId }) {
+                    list += FixedConstraint(fixedVersionId, parent.key, parentProjectId, parentName)
+                }
             }
             return null
         }
@@ -762,13 +820,18 @@ private class ResolutionSession(
         val targetKey: String?,
         val targetVersionId: String?,
         val ownerProviderId: String,
+        val targetTokens: Set<String> = emptySet(),
     ) {
-        fun matches(projectKey: String, providerId: String, versionId: String): Boolean =
+        fun matches(projectKey: String, providerId: String, versionId: String, tokens: Set<String>): Boolean {
             if (targetKey != null) {
-                targetKey == projectKey && (targetVersionId == null || targetVersionId == versionId)
-            } else {
-                targetVersionId != null && ownerProviderId == providerId && targetVersionId == versionId
+                val sameProject = targetKey == projectKey ||
+                    (ownerProviderId != providerId && targetTokens.isNotEmpty() && targetTokens.any(tokens::contains))
+                if (!sameProject) return false
+                // 固定 versionId 只在同一 provider 下有意义；跨来源等价项目按项目级不兼容处理。
+                return targetVersionId == null || (ownerProviderId == providerId && targetVersionId == versionId)
             }
+            return targetVersionId != null && ownerProviderId == providerId && targetVersionId == versionId
+        }
     }
 
     private data class FileOwner(

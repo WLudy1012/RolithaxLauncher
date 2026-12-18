@@ -105,7 +105,7 @@ internal class ModrinthResourceProvider(
         val project = withMirror { source ->
             val response = source.project(projectId)
             if (!response.isSuccessful) throw HttpException(response)
-            response.body()?.let { parseProject(it, "mod", "modrinth", includeDescription = true) }
+            response.body()?.let { parseProject(it, "", "modrinth", includeDescription = true) }
         } ?: return null
         val translations = runCatching { translator.translateModrinth(listOf(project.id)) }.getOrDefault(emptyMap())
         val translated = translations[project.id]?.takeIf(String::isNotBlank) ?: return project
@@ -215,9 +215,19 @@ private fun parseProject(
     val projectTypes = json.getAsJsonArray("project_types").asStringValues()
         .ifEmpty { json.getAsJsonArray("all_project_types").asStringValues() }
         .ifEmpty { listOfNotNull(json.get("project_type").stringOrNull()) }
-    val projectType = fallbackType.takeIf { it in projectTypes }
-        ?: projectTypes.firstOrNull()
-        ?: fallbackType
+    val rawLoaders = json.resourceLoaders(if ("modpack" in projectTypes) "modpack" else "mod").ifEmpty {
+        json.getAsJsonArray("categories").asStringValues().filter { it.lowercase() in KNOWN_PROJECT_LOADERS }
+    }
+    val hasModLoader = rawLoaders.any { it.lowercase() in MOD_PROJECT_LOADERS }
+    val hasPluginLoader = rawLoaders.any { it.lowercase() in PLUGIN_PROJECT_LOADERS }
+    val inferredType = when {
+        projectTypes.size == 1 -> projectTypes.first()
+        projectTypes.containsAll(listOf("mod", "plugin")) && hasPluginLoader && !hasModLoader -> "plugin"
+        projectTypes.containsAll(listOf("mod", "plugin")) && hasModLoader && !hasPluginLoader -> "mod"
+        else -> null
+    }
+    val requestedType = fallbackType.takeIf { it in projectTypes }
+    val projectType = requestedType ?: inferredType ?: projectTypes.firstOrNull() ?: fallbackType
     val directLoaders = json.resourceLoaders(projectType)
     val inferredLoaders = json.getAsJsonArray("categories").asStringValues()
         .filter { it.lowercase() in KNOWN_PROJECT_LOADERS }
@@ -254,6 +264,12 @@ private fun parseProject(
 }
 
 private const val MAX_DESCRIPTION_CHARS = 60_000
+private val MOD_PROJECT_LOADERS = setOf(
+    "fabric", "forge", "neoforge", "quilt", "liteloader", "rift", "babric", "legacy-fabric", "ornithe",
+)
+private val PLUGIN_PROJECT_LOADERS = setOf(
+    "bukkit", "folia", "sponge", "velocity", "bungeecord", "paper", "purpur", "spigot", "waterfall",
+)
 private val KNOWN_PROJECT_LOADERS = setOf(
     "fabric", "forge", "neoforge", "quilt", "liteloader", "rift", "babric", "legacy-fabric", "ornithe",
     "bukkit", "folia", "sponge", "velocity", "bungeecord", "paper", "purpur", "spigot", "waterfall",

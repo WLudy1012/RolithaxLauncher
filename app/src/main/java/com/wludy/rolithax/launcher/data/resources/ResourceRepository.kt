@@ -17,7 +17,6 @@ import com.wludy.rolithax.launcher.data.remote.MslServerCoreApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import retrofit2.HttpException
 
 class ResourceRepository(
     private val database: ResourceDatabase,
@@ -100,22 +99,7 @@ class ResourceRepository(
         val providerId = project.providerId?.takeIf(String::isNotBlank) ?: error("资源来源缺失")
         val detail = providerFor(providerId).project(project.id)
             ?: return project.copy(providerId = providerId)
-        return project.copy(
-            name = detail.name.ifBlank { project.name },
-            summary = detail.summary.ifBlank { project.summary },
-            author = detail.author.ifBlank { project.author },
-            iconUrl = detail.iconUrl ?: project.iconUrl,
-            downloads = maxOf(detail.downloads, project.downloads),
-            updatedAt = detail.updatedAt.ifBlank { project.updatedAt },
-            type = detail.type.ifBlank { project.type },
-            loaders = detail.loaders.ifEmpty { project.loaders },
-            gameVersions = detail.gameVersions.ifEmpty { project.gameVersions },
-            serverCompatible = detail.serverCompatible,
-            clientCompatible = detail.clientCompatible,
-            providerId = providerId,
-            slug = detail.slug ?: project.slug,
-            description = detail.description ?: project.description,
-        )
+        return mergeProjectDetail(project, detail, providerId)
     }
 
     /** 新流程只保存资源项目；具体版本在统一下载前自动解析。 */
@@ -241,6 +225,28 @@ class ResourceRepository(
     }
 }
 
+/**
+ * 合并列表摘要与详情响应。列表分类就是用户浏览/加入时的目标分类；详情接口对多类型项目
+ * （如 mod+plugin）无法知道上下文，不能把 plugin 覆盖为 mod，否则安装器会把插件放进 mods/。
+ */
+internal fun mergeProjectDetail(project: ResourceProject, detail: ResourceProject, providerId: String): ResourceProject =
+    project.copy(
+        name = detail.name.ifBlank { project.name },
+        summary = detail.summary.ifBlank { project.summary },
+        author = detail.author.ifBlank { project.author },
+        iconUrl = detail.iconUrl ?: project.iconUrl,
+        downloads = maxOf(detail.downloads, project.downloads),
+        updatedAt = detail.updatedAt.ifBlank { project.updatedAt },
+        type = project.type.ifBlank { detail.type },
+        loaders = detail.loaders.ifEmpty { project.loaders },
+        gameVersions = detail.gameVersions.ifEmpty { project.gameVersions },
+        serverCompatible = detail.serverCompatible,
+        clientCompatible = detail.clientCompatible,
+        providerId = providerId,
+        slug = detail.slug ?: project.slug,
+        description = detail.description ?: project.description,
+    )
+
 @OptIn(ExperimentalPagingApi::class)
 private class ResourceRemoteMediator(
     private val database: ResourceDatabase,
@@ -337,6 +343,7 @@ private fun ResourceProject.toEntity(queryKey: String, position: Int) = Resource
     serverCompatible = serverCompatible,
     clientCompatible = clientCompatible,
     providerId = this.providerId ?: "modrinth",
+    slug = this.slug,
 )
 
 private fun ResourceItemEntity.toDomain() = ResourceProject(
@@ -353,48 +360,9 @@ private fun ResourceItemEntity.toDomain() = ResourceProject(
     serverCompatible = serverCompatible,
     clientCompatible = clientCompatible,
     providerId = this.providerId,
+    slug = this.slug,
 )
-
-private fun parseVersion(json: JsonObject): ResourceVersion? {
-    val id = json.get("id")?.takeIf(JsonElement::isJsonPrimitive)?.asString ?: return null
-    val files = json.getAsJsonArray("files")?.mapNotNull { item ->
-        val file = item.asJsonObject
-        val hashes = file.getAsJsonObject("hashes")
-        val sha512 = hashes?.get("sha512")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty()
-        val sha256 = hashes?.get("sha256")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty()
-        val url = file.get("url")?.takeIf(JsonElement::isJsonPrimitive)?.asString ?: return@mapNotNull null
-        if (sha512.isBlank() && sha256.isBlank()) return@mapNotNull null
-        ResourceFile(
-            filename = file.get("filename")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty(),
-            url = url,
-            sha512 = if (sha512.isNotBlank()) "sha512:$sha512" else "sha256:$sha256",
-            size = file.get("size")?.asLong ?: 0,
-            primary = file.get("primary")?.asBoolean ?: false,
-        )
-    }.orEmpty()
-    if (files.isEmpty()) return null
-    val dependencies = json.getAsJsonArray("dependencies")?.mapNotNull { item ->
-        val dependency = item.asJsonObject
-        ResourceDependency(
-            projectId = dependency.get("project_id")?.takeIf(JsonElement::isJsonPrimitive)?.asString,
-            versionId = dependency.get("version_id")?.takeIf(JsonElement::isJsonPrimitive)?.asString,
-            type = dependency.get("dependency_type")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty(),
-        )
-    }.orEmpty()
-    val environment = json.get("server_side")?.takeIf(JsonElement::isJsonPrimitive)?.asString
-    return ResourceVersion(
-        id = id,
-        name = json.get("name")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty(),
-        number = json.get("version_number")?.takeIf(JsonElement::isJsonPrimitive)?.asString.orEmpty(),
-        gameVersions = (json.getAsJsonArray("game_versions") ?: JsonArray()).mapNotNull { it.stringOrNull() },
-        loaders = (json.getAsJsonArray("loaders") ?: JsonArray()).mapNotNull { it.stringOrNull() },
-        files = files,
-        dependencies = dependencies,
-        serverCompatible = environment != "unsupported",
-    )
-}
-
-private fun ResourceVersion.toEntity(gson: Gson, projectId: String) = ResourceVersionEntity(
+private fun ResourceVersion.toEntity(gson: Gson, projectId: String) = ResourceVersionEntity(
     projectId = projectId,
     id = id,
     name = name,
@@ -416,37 +384,3 @@ private fun ResourceVersionEntity.toDomain(gson: Gson) = ResourceVersion(
     dependencies = gson.fromJson(dependenciesJson, Array<ResourceDependency>::class.java)?.toList().orEmpty(),
     serverCompatible = serverCompatible,
 )
-
-private fun JsonArray.asStringValues(): List<String> = mapNotNull(JsonElement::stringOrNull)
-
-private fun JsonElement?.asStringValues(): List<String> =
-    this?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull(JsonElement::stringOrNull).orEmpty()
-
-private fun JsonElement?.stringOrNull(): String? =
-    this?.takeIf { it.isJsonPrimitive }?.asString
-
-private fun parseProject(json: JsonObject, fallbackType: String): ResourceProject {
-    val environment = json.getAsJsonObject("project_loader_fields")?.get("environment")
-        ?: json.get("environment")
-    val env = environment.asStringValues().ifEmpty { environment.stringOrNull()?.let(::listOf).orEmpty() }
-    val clientSide = json.get("client_side").asStringValues()
-    val serverSide = json.get("server_side").asStringValues()
-    val projectType = json.getAsJsonArray("project_types")?.firstOrNull()?.stringOrNull()
-        ?: json.get("project_type").stringOrNull()
-        ?: fallbackType
-    return ResourceProject(
-        id = json.get("project_id").stringOrNull() ?: json.get("id").stringOrNull().orEmpty(),
-        name = json.get("name").stringOrNull() ?: json.get("title").stringOrNull().orEmpty(),
-        summary = json.get("summary").stringOrNull() ?: json.get("description").stringOrNull().orEmpty(),
-        author = json.get("author").stringOrNull().orEmpty(),
-        iconUrl = json.get("icon_url").stringOrNull(),
-        downloads = json.get("downloads")?.asLong ?: 0,
-        updatedAt = json.get("date_modified").stringOrNull().orEmpty(),
-        type = projectType,
-        loaders = json.getAsJsonArray("loaders").asStringValues(),
-        gameVersions = json.getAsJsonObject("project_loader_fields")?.getAsJsonArray("game_versions").asStringValues()
-            .ifEmpty { json.getAsJsonArray("game_versions").asStringValues() },
-        serverCompatible = "client_only" !in env && "unsupported" !in serverSide,
-        clientCompatible = "server_only" !in env && "unsupported" !in clientSide,
-    )
-}

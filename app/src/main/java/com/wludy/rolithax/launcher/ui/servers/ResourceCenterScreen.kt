@@ -346,6 +346,7 @@ fun ResourceCenterScreen(
                                 resolvedVersion = resolved?.version,
                                 validating = state.validatingCart,
                                 installing = state.installing,
+                                validated = state.cartValidated,
                             ) { viewModel.removeFromCart(entry.providerId, entry.project.id) }
                         }
                         val autoAdded = state.autoAdded
@@ -394,7 +395,7 @@ fun ResourceCenterScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     TextButton(onClick = {
-                                        val text = sharedMods.joinToString("\n") { "${it.project.name} ${it.version.number}".trim() }
+                                        val text = sharedMods.joinToString("\n") { "${it.project.name} ${versionLabel(it.version)}".trim() }
                                         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                                             ClipData.newPlainText("客户端同步模组", text),
                                         )
@@ -704,7 +705,8 @@ private fun CoverFallback(name: String, size: Dp = CoverSize) {
 @Composable
 private fun ResourceTags(project: ResourceProject) {
     val loaders = project.loaders.take(2)
-    val versions = project.gameVersions.take(2)
+    // 上游列表顺序因来源而异，展示前两个容易误导；版本多时只显示数量，具体兼容性由安装前解析。
+    val versions = if (project.gameVersions.size > 3) listOf("${project.gameVersions.size} 个版本") else project.gameVersions
     if (loaders.isEmpty() && versions.isEmpty() && project.serverCompatible) return
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 1.dp).horizontalScroll(rememberScrollState()),
@@ -796,6 +798,13 @@ private fun FilterBar(
                 gameVersion.takeIf(String::isNotBlank)?.let { "Minecraft $it" },
                 loader.takeIf(String::isNotBlank),
             )
+            if (providerId == "all") {
+                Text(
+                    "“适配服务端”会即时过滤 Modrinth；CurseForge 的服务端兼容性在安装解析时按文件标签判断。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             OutlinedButton(onClick = onBrowseFilters, modifier = Modifier.fillMaxWidth()) {
                 Text(filterLabels.joinToString(" · ").ifBlank { "筛选游戏版本与加载器" })
             }
@@ -939,6 +948,7 @@ private fun CartRow(
     resolvedVersion: ResourceVersion?,
     validating: Boolean,
     installing: Boolean,
+    validated: Boolean,
     onRemove: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -946,8 +956,9 @@ private fun CartRow(
             Text(project.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 when {
-                    resolvedVersion != null -> "自动选择 ${resolvedVersion.number.ifBlank { resolvedVersion.name }} · ${typeLabel(project.type)}"
+                    resolvedVersion != null -> "自动选择 ${versionLabel(resolvedVersion)} · ${typeLabel(project.type)}"
                     validating -> "正在解析版本… · ${typeLabel(project.type)}"
+                    validated -> "未纳入安装集合，请查看下方说明 · ${typeLabel(project.type)}"
                     else -> "下载时自动解析 · ${typeLabel(project.type)}"
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -975,7 +986,7 @@ private fun AutoAddedRow(entry: ResourceCartEntry) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(entry.project.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "自动补齐 ${entry.version.number.ifBlank { entry.version.name }} · ${providerLabel(entry.providerId)}",
+                "自动补齐 ${versionLabel(entry.version)} · ${providerLabel(entry.providerId)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1145,4 +1156,10 @@ private fun providerLabel(providerId: String?): String = when (providerId?.lower
     "curseforge" -> "CurseForge"
     "modrinth" -> "Modrinth"
     else -> ""
+}
+
+/** Modrinth 版本号可读；CurseForge 的 number 是 fileId，改用展示名。 */
+private fun versionLabel(version: ResourceVersion): String {
+    val number = version.number.trim()
+    return if (number.any { !it.isDigit() }) number else version.name.ifBlank { number }
 }
