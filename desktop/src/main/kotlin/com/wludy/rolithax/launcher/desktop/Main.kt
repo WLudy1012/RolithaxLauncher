@@ -103,13 +103,26 @@ private fun DesktopApp(closeRequested: Boolean, onCancelClose: () -> Unit, onExi
     LaunchedEffect(controller) { controller.loadSaved() }
     val state = controller.state
     val unsaved = state.editingPath != null && state.fileContent != state.originalFileContent || state.settingsInstance != null && state.settingsText != state.originalSettingsText
+    var exitPrompt by remember { mutableStateOf(false) }
     LaunchedEffect(closeRequested, unsaved, state.transferring) {
-        if (closeRequested && !unsaved && !state.transferring) onExit()
+        if (!closeRequested) {
+            exitPrompt = false
+        } else if (!exitPrompt) {
+            if (!unsaved && !state.transferring) onExit() else exitPrompt = true
+        }
     }
-    if (closeRequested && (unsaved || state.transferring)) AlertDialog(
+    if (closeRequested && exitPrompt) AlertDialog(
         onDismissRequest = onCancelClose,
         title = { Text("退出 Rolithax？") },
-        text = { Text(if (state.transferring) "文件传输仍在进行，退出会中断传输。未保存的编辑也会丢失。" else "存在未保存的文件或实例配置，退出会丢失这些修改。") },
+        text = {
+            Text(
+                when {
+                    state.transferring -> "文件传输仍在进行，退出会中断传输。未保存的编辑也会丢失。"
+                    unsaved -> "存在未保存的文件或实例配置，退出会丢失这些修改。"
+                    else -> "文件传输已结束。确定仍要退出吗？"
+                },
+            )
+        },
         confirmButton = { WindowsTextButton(onClick = onExit) { Text("退出") } },
         dismissButton = { WindowsTextButton(onClick = onCancelClose) { Text("继续管理") } },
     )

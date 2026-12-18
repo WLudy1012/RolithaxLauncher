@@ -18,7 +18,7 @@ public sealed partial class MainWindow
             installed = schemaLibrary.Installed().OrderBy(item => item.Metadata.Name,
                 StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
         {
             installed = [];
             Notice("无法读取已安装插件，请检查插件中心。");

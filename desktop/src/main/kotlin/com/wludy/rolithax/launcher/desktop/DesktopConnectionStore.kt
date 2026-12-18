@@ -69,10 +69,26 @@ internal class DesktopConnectionStore(
 
     fun remove(id: String) {
         val entries = list()
-        val key = secrets.get(id)
-        secrets.delete(id)
-        try { write(entries.filterNot { it.id == id }) } catch (error: Exception) {
-            try { secrets.put(id, key) } catch (_: Exception) { throw CredentialRestoreException(id) }
+        var key: String? = null
+        var keyReadable = false
+        try {
+            key = secrets.get(id)
+            keyReadable = true
+        } catch (_: Exception) {
+            // 密钥库条目可能已被外部清除；此时仍应允许删除本地连接元数据。
+        }
+        if (keyReadable) {
+            secrets.delete(id)
+        } else {
+            // 尝试清理可能残留的条目；密钥库不可用/条目不存在时继续移除配置，避免用户永久卡在失效连接上。
+            runCatching { secrets.delete(id) }
+        }
+        try {
+            write(entries.filterNot { it.id == id })
+        } catch (error: Exception) {
+            if (keyReadable && key != null) {
+                try { secrets.put(id, key) } catch (_: Exception) { throw CredentialRestoreException(id) }
+            }
             throw error
         }
     }

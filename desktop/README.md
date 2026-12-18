@@ -28,6 +28,8 @@ Linux 客户端使用 Compose Desktop 管理远端 MSLX Daemon。Windows 使用 
 
 Linux 发行包由用户自行解压，运行中的进程不能安全替换整个安装目录，因此不自动覆盖文件：解压新归档替换原目录并重启即可完成更新。
 
+Linux 更新弹窗目前始终允许稍后处理；`-Force` 强制更新弹窗不可关闭的语义仅在 Windows 客户端生效。下载与元数据请求会逐跳校验主机与 HTTPS，校验失败不会保留半截归档。
+
 ## 构建与测试
 
 桌面打包使用 JDK 21。工程同时包含 Android 模块，完整构建环境还需按根 README 配置 Android SDK。

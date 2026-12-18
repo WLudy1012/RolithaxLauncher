@@ -10,7 +10,7 @@ Windows 客户端使用 .NET 10 和 WinUI 3，面向 x64 Windows 10 1809 及以�
 
 应用启动后会自动检查最新正式版本（Beta 不参与桌面端自动更新），也可以在「设置 → 应用更新」手动检查。发现新版本时展示发布说明，确认后下载 `RolithaxLauncher-Windows-x64-Setup.exe`：
 
-- 下载地址只接受发布元数据里的开发包与其 CDN（`github.com`、`release-assets.githubusercontent.com`、`cnb.cool`、`asset.cnb.cool`），并校验元数据中公布的 SHA-256；校验失败不会执行安装。
+- 下载地址只接受发布元数据里的开发包与其 CDN（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`cnb.cool` 及 `*.cnb.cool` 子域），并校验元数据中公布的 SHA-256；校验失败不会执行安装。
 - 元数据优先读取 GitHub Release；GitHub 不可达时回退 CNB Release（CNB 发布流程会把 GitHub 的 Windows/Linux 安装包镜像到同版本 Release）。
 - 校验通过后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 启动 Inno Setup 安装程序，应用退出并完成原地升级；连接配置保存在用户配置目录，不受升级影响。
 - `-Force` 标记的版本会显示为必须更新，弹窗不可关闭。

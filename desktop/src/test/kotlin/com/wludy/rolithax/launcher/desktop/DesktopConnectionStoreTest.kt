@@ -70,6 +70,18 @@ class DesktopConnectionStoreTest {
         assertEquals(saved, store.list().single())
         assertEquals("test-secret-value", store.password(saved.id))
     }
+
+    @Test
+    fun removingEntryWhoseCredentialIsMissingStillDeletesMetadata() {
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets()
+        val store = DesktopConnectionStore(file, secrets)
+        val saved = store.add("测试", "https://example.invalid", false, "", "test-secret-value")
+        secrets.values.clear()
+        store.remove(saved.id)
+        assertTrue(store.list().isEmpty())
+        assertFalse(java.nio.file.Files.readString(file).contains(saved.id))
+    }
 }
 
 private class FakeSecrets : DesktopSecrets {

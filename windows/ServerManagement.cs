@@ -148,6 +148,14 @@ public sealed partial class MainWindow
     private void ShowUserShell(StackPanel body)
     {
         var node = active;
+        if (node is { Connection.IsThirdParty: true })
+        {
+            body.Children.Add(PageHeading("用户管理", "当前连接使用第三方面板，不提供账户管理。", null));
+            body.Children.Add(Card(Stack(
+                Secondary("MSLX、MCSManager 和 Pterodactyl 的账户与权限请在对应面板中管理。"),
+                Button("管理连接", () => Navigate("connections"), accent: true))));
+            return;
+        }
         body.Children.Add(PageHeading("用户管理", "在当前 Daemon 上管理账户和实例访问权限。",
             node is null ? null : Button("添加用户", () => RunAsync(() => EditUserAsync(node, null)), accent: true)));
         if (node is null)

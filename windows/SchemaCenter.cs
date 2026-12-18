@@ -42,7 +42,7 @@ public sealed partial class MainWindow
             content.Children.Clear();
             SchemaInstallation[] installed;
             try { installed = schemaLibrary.Installed(); }
-            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or InvalidDataException)
             {
                 content.Children.Add(Secondary("无法读取已安装插件，请检查本地存储。"));
                 return;
