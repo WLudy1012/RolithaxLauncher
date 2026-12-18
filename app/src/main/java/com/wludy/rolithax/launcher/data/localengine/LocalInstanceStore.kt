@@ -111,6 +111,7 @@ object LocalInstanceStore {
         LocalStorage.ensureBase(context, actual)
         val dirName = LocalStorage.allocateDirName(context, name)
         val dir = LocalStorage.serverDir(context, dirName, actual)
+        check(dir.name == dirName) { "实例目录名分配不一致：$dirName" }
         dir.mkdirs()
         return LocalInstancePlacement(dirName, dir, actual)
     }

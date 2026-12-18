@@ -305,25 +305,17 @@ object ShizukuController {
             else Result.failure(IllegalStateException("推送实例目录到 $remote 失败"))
         }
 
-    /** 停止后把 world/logs/配置从远端回同步到本地目录（权威存储）。 */
+    /**
+     * 停止后把实例文件从远端回同步到本地目录（权威存储）。
+     *
+     * 回拉除 `tmp`/`home`/`natives`（运行期暂存目录）外的全部顶层条目，避免固定白名单
+     * 漏掉运行期间生成的 `config/`、`bukkit.yml`、自定义 level-name 世界等文件。
+     */
     suspend fun syncInstanceBack(dirName: String, localDir: File): Boolean =
         withContext(Dispatchers.IO) {
             val remote = remoteServerDir(dirName)
-            val names = listOf(
-                "world", "world_nether", "world_the_end", "logs", "server.properties",
-                "ops.json", "whitelist.json", "banned-players.json", "banned-ips.json",
-                "plugins", "mods",
-            )
-            val script = buildString {
-                append("cd ")
-                append(q(remote))
-                append(" 2>/dev/null && for n in ")
-                append(names.joinToString(" "))
-                append("; do [ -e \"\$n\" ] && echo \"\$n\"; done")
-            }
-            val listed = exec(arrayOf("sh", "-c", script))
-            val existing = listed.out.lineSequence().map { it.trim() }
-                .filter { it.isNotBlank() && names.contains(it) }.toList()
+            val listed = exec(arrayOf("sh", "-c", "cd ${q(remote)} 2>/dev/null && ls -A"))
+            val existing = ShizukuSyncBack.selectTopLevelNames(listed.out.lineSequence().toList())
             if (existing.isEmpty()) return@withContext true
             pullTar(remote, existing, localDir)
         }
@@ -372,9 +364,11 @@ object ShizukuController {
                 "-c",
                 "toybox tar c -C ${q(remoteSrc)} ${names.joinToString(" ") { q(it) }}",
             )
+            var process: RemoteShellProcess? = null
             runCatching {
-                val p = newProcess(cmd, null, null)
-                val tErr = drain(p.errorStream, StringBuilder())
+                val p = newProcess(cmd, null, null).also { process = it }
+                val errors = StringBuilder()
+                val tErr = drain(p.errorStream, errors)
                 TarArchiveInputStream(BufferedInputStream(p.inputStream)).use { tar ->
                     var entry = tar.nextEntry
                     while (entry != null) {
@@ -389,11 +383,18 @@ object ShizukuController {
                     }
                 }
                 runCatching { p.outputStream.close() }
-                runCatching { p.waitFor() }
+                val exitCode = runCatching { p.waitFor() }.getOrElse { error ->
+                    runCatching { p.destroy() }
+                    throw error
+                }
                 tErr.join()
+                if (exitCode != 0) {
+                    throw IllegalStateException("toybox tar 退出码 $exitCode：${errors.toString().trim().take(200)}")
+                }
                 true
-            }.getOrElse {
-                AppLogger.w(TAG, "回同步解包失败", it)
+            }.getOrElse { error ->
+                runCatching { process?.destroy() }
+                AppLogger.w(TAG, "回同步解包失败", error)
                 false
             }
         }

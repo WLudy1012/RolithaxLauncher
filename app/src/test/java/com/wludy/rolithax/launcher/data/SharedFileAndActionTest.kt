@@ -1,6 +1,7 @@
 package com.wludy.rolithax.launcher.data
 
 import com.google.gson.JsonParser
+import com.wludy.rolithax.launcher.shared.DaemonException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -26,6 +27,7 @@ class SharedFileAndActionTest {
         server.enqueue(MockResponse().setBody("""{"code":400}"""))
         server.enqueue(MockResponse().setResponseCode(403).setBody("""{"code":403,"message":"无权限"}"""))
         server.enqueue(MockResponse().setBody("""{"code":200,"data":null}"""))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"code":404,"message":"文件不存在"}"""))
         val original = OkHttpClient()
         val shared = SharedDaemonConnection(server.url("/prefix").toString(), "test-key", original)
         try {
@@ -46,6 +48,12 @@ class SharedFileAndActionTest {
             assertEquals("操作失败", runCatching { shared.sendAction(42, "stop") }.exceptionOrNull()?.message)
             assertEquals("无权限", runCatching { shared.saveFileContent(42, "a", "b") }.exceptionOrNull()?.message)
             assertEquals("返回数据为空", runCatching { shared.fileContent(42, "a") }.exceptionOrNull()?.message)
+            val notFound = runCatching { shared.fileContent(42, "missing.properties") }.exceptionOrNull()
+            assertEquals("文件不存在", notFound?.message)
+            assertTrue(
+                "404 必须以 DaemonException(httpStatus=404) 保留在 cause 链中，供页面区分缺失与读取失败",
+                generateSequence(notFound) { it.cause }.filterIsInstance<DaemonException>().any { it.httpStatus == 404 },
+            )
         } finally {
             shared.close()
             original.dispatcher.executorService.shutdown()

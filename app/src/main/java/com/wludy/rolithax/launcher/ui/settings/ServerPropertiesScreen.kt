@@ -87,12 +87,12 @@ fun ServerPropertiesScreen(
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    // 未保存改动基线：只在加载完成时取一次，之后与用户编辑后的值比较
+    // 未保存改动基线：每次成功加载/保存后重置，读取失败时保留基线以便重试成功后正确比较
     var baseline by remember { mutableStateOf<Map<String, String>?>(null) }
     val dirty = baseline != null && state.values != baseline
 
-    LaunchedEffect(state.loading) {
-        if (!state.loading && baseline == null) baseline = state.values
+    LaunchedEffect(state.loading, state.error, state.savedAt) {
+        if (!state.loading && state.error == null) baseline = state.values
     }
 
     LaunchedEffect(Unit) {
@@ -112,10 +112,11 @@ fun ServerPropertiesScreen(
                 },
                 actions = {
                     if (!state.loading) {
-                        // 无改动时禁用，避免误触重复写盘；文件缺失时仍允许保存以创建文件
+                        // 无改动时禁用，避免误触重复写盘；仅确认 404 的缺失文件允许直接保存创建；
+                        // 读取失败期间 canSave=false，禁止把空表单/旧数据写回磁盘。
                         TextButton(
                             onClick = viewModel::save,
-                            enabled = !state.saving && (dirty || state.missing),
+                            enabled = state.canSave && (dirty || state.missing),
                         ) {
                             if (state.saving) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -150,6 +151,7 @@ fun ServerPropertiesScreen(
 
             else -> {
                 val values = state.values
+                val loadError = state.error
                 val unknownKeys = remember(values) { values.keys.filter { it !in KNOWN_PROPERTY_KEYS } }
 
                 LazyColumn(
@@ -169,6 +171,49 @@ fun ServerPropertiesScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+
+                    if (loadError != null) {
+                        item(key = "load_error") {
+                            RolithaxCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "读取 server.properties 失败",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                    Text(loadError, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = "读取失败期间不会写入配置文件；请检查连接后重试。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(
+                                        onClick = viewModel::load,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text("重试")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (dirty) {
@@ -250,7 +295,7 @@ fun ServerPropertiesScreen(
                         }
                     }
 
-                    if (values.isEmpty() && !state.missing) {
+                    if (values.isEmpty() && !state.missing && loadError == null) {
                         item(key = "empty") {
                             RolithaxEmptyState(
                                 icon = Icons.Filled.Info,
