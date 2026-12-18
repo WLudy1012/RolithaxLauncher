@@ -27,8 +27,16 @@ object DesktopUpdater {
     private const val CNB_LATEST = "https://cnb.cool/WLudy/RolithaxLauncher/-/releases/latest"
     private const val LINUX_ASSET = "RolithaxLauncher-Linux.tar.gz"
     private const val MAX_BYTES = 320L * 1024 * 1024
+    private const val MAX_REDIRECTS = 5
+    private const val MAX_METADATA_BYTES = 2 * 1024 * 1024
+    private const val USER_AGENT = "Rolithax-Launcher-Updater/1.0"
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+    private val DOWNLOAD_HOSTS = setOf(
+        "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "cnb.cool",
+    )
+    private val METADATA_HOSTS = DOWNLOAD_HOSTS + "api.github.com"
 
-    val currentVersion: String = System.getProperty("rolithax.version", "0.0.0")
+    val currentVersion: String = normalizeCurrentVersion(System.getProperty("rolithax.version", "0.0.0"))
 
     data class Update(
         val tag: String,
@@ -40,7 +48,7 @@ object DesktopUpdater {
     )
 
     private val client: HttpClient = HttpClient.newBuilder()
-        .followRedirects(HttpClient.Redirect.NORMAL)
+        .followRedirects(HttpClient.Redirect.NEVER)
         .connectTimeout(Duration.ofSeconds(12))
         .build()
 
@@ -55,15 +63,60 @@ object DesktopUpdater {
     }
 
     private fun fetchRelease(endpoint: String, accept: String): Update? {
-        val request = HttpRequest.newBuilder(URI(endpoint))
-            .timeout(Duration.ofSeconds(12))
-            .header("Accept", accept)
-            .header("User-Agent", "Rolithax-Launcher-Updater/1.0")
-            .GET()
-            .build()
-        val response = client.send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() != 200) return null
-        return parseRelease(response.body(), LINUX_ASSET)
+        val response = sendAllowed(URI(endpoint), Duration.ofSeconds(12), accept, metadata = true)
+        return response.body().use { input ->
+            if (response.statusCode() != 200) return@use null
+            val bytes = input.readNBytes(MAX_METADATA_BYTES + 1)
+            if (bytes.size > MAX_METADATA_BYTES) return@use null
+            parseRelease(bytes.decodeToString(), LINUX_ASSET)
+        }
+    }
+
+    /**
+     * 逐跳跟随重定向，并在发出请求前校验每一跳都是白名单内的 HTTPS 443 地址。
+     * 返回的 HttpResponse 由调用方负责关闭 body。
+     */
+    private fun sendAllowed(
+        uri: URI,
+        timeout: Duration,
+        accept: String? = null,
+        metadata: Boolean = false,
+    ): HttpResponse<java.io.InputStream> {
+        var current = uri
+        var redirects = 0
+        while (true) {
+            if (!isTrustedUpdateUri(current, metadata))
+                throw IllegalStateException("更新地址不受信任：${current.host ?: current}")
+            val builder = HttpRequest.newBuilder(current)
+                .timeout(timeout)
+                .header("User-Agent", USER_AGENT)
+                .GET()
+            if (accept != null) builder.header("Accept", accept)
+            val response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            if (response.statusCode() !in REDIRECT_CODES) return response
+            val location = response.headers().firstValue("Location").orElse(null)
+            response.body().close()
+            if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS)
+                throw IllegalStateException("更新重定向无效或次数过多")
+            current = current.resolve(location)
+            redirects++
+        }
+    }
+
+    internal fun isTrustedUpdateUri(uri: URI, metadata: Boolean = false): Boolean {
+        val host = uri.host?.trim()?.lowercase() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val hosts = if (metadata) METADATA_HOSTS else DOWNLOAD_HOSTS
+        return host in hosts || host.endsWith(".cnb.cool")
+    }
+
+    /** 当前版本可能带 -Force（或误装 Beta）；比较前统一取数字版本，避免把同一版本当成更新。 */
+    internal fun normalizeCurrentVersion(value: String): String {
+        val trimmed = value.trim().removePrefix("v").removePrefix("V")
+        if (trimmed == "0.0.0") return trimmed
+        val numeric = trimmed.substringBefore('-').trim()
+        return numeric.takeIf { it.matches(Regex("\\d+(\\.\\d+){1,3}")) } ?: "0.0.0"
     }
 
     /** 从 GitHub/CNB 的 Release JSON 提取 Linux 归档；字段缺失或预发布时返回 null。 */
@@ -72,6 +125,7 @@ object DesktopUpdater {
         if (root["draft"]?.jsonPrimitive?.content == "true") return null
         if (root["prerelease"]?.jsonPrimitive?.content == "true") return null
         val tag = root["tag_name"]?.jsonPrimitive?.content ?: return null
+        if (!tag.matches(Regex("[A-Za-z0-9][A-Za-z0-9.+-]*"))) return null
         val version = stableVersion(tag) ?: return null
         val notes = root["body"]?.jsonPrimitive?.content.orEmpty()
         val assets = root["assets"] as? JsonArray ?: return null
@@ -130,14 +184,14 @@ object DesktopUpdater {
 
     /** 下载并校验更新归档，保存在用户下载目录；返回文件路径。 */
     fun download(update: Update, onProgress: (Float) -> Unit = {}): File {
-        val request = HttpRequest.newBuilder(URI(update.url))
-            .timeout(Duration.ofMinutes(10))
-            .header("User-Agent", "Rolithax-Launcher-Updater/1.0")
-            .GET()
-            .build()
-        val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
-        if (response.statusCode() != 200) throw IllegalStateException("更新下载失败：HTTP ${response.statusCode()}")
-        if (!response.uri().scheme.equals("https", ignoreCase = true)) throw IllegalStateException("更新地址不是 HTTPS")
+        val uri = runCatching { URI(update.url) }.getOrNull()
+            ?: throw IllegalStateException("更新地址无效")
+        if (!isTrustedUpdateUri(uri)) throw IllegalStateException("更新地址不受信任")
+        val response = sendAllowed(uri, Duration.ofMinutes(10))
+        if (response.statusCode() != 200) {
+            response.body().close()
+            throw IllegalStateException("更新下载失败：HTTP ${response.statusCode()}")
+        }
         val home = System.getProperty("user.home")
         val directory = File(home, "Downloads").takeIf { it.isDirectory } ?: File(home)
         val target = File(directory, "RolithaxLauncher-${update.tag}-Linux.tar.gz")
@@ -173,6 +227,9 @@ object DesktopUpdater {
         } catch (error: Throwable) {
             partial.delete()
             throw error
+        } finally {
+            // 读取完成或中途失败都要关闭响应体，避免连接泄漏。
+            runCatching { response.body().close() }
         }
     }
 }

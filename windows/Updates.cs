@@ -19,6 +19,7 @@ public sealed partial class MainWindow
 
     private bool updateChecking;
     private bool updateDialogOpen;
+    private bool updateWorkInProgress;
 
     private sealed record UpdateInfo(
         string Version,
@@ -36,25 +37,36 @@ public sealed partial class MainWindow
         string? Sha256,
         long Size);
 
-    /// <summary>当前应用版本（发布构建通过 -p:Version 注入为 x.y.z）。</summary>
+    private sealed record ReleaseLookup(bool Succeeded, ReleaseCandidate? Candidate);
+
+    /// <summary>当前应用版本（发布构建通过 -p:Version 注入；四段版本保留 Revision）。</summary>
     private static string CurrentVersion()
     {
         var version = typeof(MainWindow).Assembly.GetName().Version;
-        return version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        if (version is null) return "0.0.0";
+        return version.Revision > 0
+            ? $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}"
+            : $"{version.Major}.{version.Minor}.{version.Build}";
     }
 
     private async Task CheckForUpdatesAsync(bool manual)
     {
-        if (updateChecking || updateDialogOpen)
+        if (updateChecking || updateDialogOpen || updateWorkInProgress)
             return;
         updateChecking = true;
         try
         {
             var current = CurrentVersion();
-            var candidate = await FetchLatestCandidateAsync();
+            var lookup = await FetchLatestCandidateAsync();
+            if (!lookup.Succeeded)
+            {
+                if (manual) Notice("检查更新失败，请稍后重试", InfoBarSeverity.Error);
+                return;
+            }
+            var candidate = lookup.Candidate;
             if (candidate is null)
             {
-                if (manual) Notice("已是最新版本", InfoBarSeverity.Success);
+                if (manual) Notice($"当前已是最新版本（{current}）", InfoBarSeverity.Success);
                 return;
             }
             var version = ParseStableVersion(candidate.Tag, out var forced);
@@ -115,34 +127,89 @@ public sealed partial class MainWindow
             };
             dialog.Resources["ContentDialogMaxWidth"] = 760d;
             var allowClose = false;
+            var downloading = false;
+            var launching = false;
+            CancellationTokenSource? downloadCts = null;
             dialog.Closing += (_, args) =>
             {
-                if (update.Forced && !allowClose) args.Cancel = true;
+                if ((update.Forced || launching) && !allowClose)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                // 非强制更新下载中点击“取消下载”/关闭：停止下载并关闭，不能继续静默安装。
+                if (downloading && !allowClose) downloadCts?.Cancel();
             };
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true;
+                if (downloading) return;
+                downloading = true;
+                updateWorkInProgress = true;
+                allowClose = false;
+                var cts = new CancellationTokenSource();
+                downloadCts = cts;
                 dialog.IsPrimaryButtonEnabled = false;
                 dialog.PrimaryButtonText = "下载中…";
+                if (!update.Forced) dialog.CloseButtonText = "取消下载";
                 status.Text = $"正在下载 v{update.Version}（{FormatSize(update.Size)}）";
                 progress.Visibility = Visibility.Visible;
                 progress.Value = 0;
                 try
                 {
                     var setupPath = await Task.Run(() => DownloadUpdateAsync(
-                        update, fraction => DispatcherQueue.TryEnqueue(() => progress.Value = fraction)));
+                        update,
+                        fraction => DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (ReferenceEquals(downloadCts, cts) && !cts.IsCancellationRequested)
+                                progress.Value = fraction;
+                        }),
+                        cts.Token), cts.Token);
+                    if (cts.IsCancellationRequested) return;
                     progress.Value = 1;
                     status.Text = "校验完成，正在启动安装程序…";
+                    launching = true;
+                    try
+                    {
+                        StartInstaller(setupPath);
+                    }
+                    catch (Exception startError)
+                    {
+                        launching = false;
+                        progress.Visibility = Visibility.Collapsed;
+                        status.Text = "无法启动安装程序：" + startError.Message;
+                        dialog.IsPrimaryButtonEnabled = true;
+                        dialog.PrimaryButtonText = "重试安装";
+                        if (!update.Forced) dialog.CloseButtonText = "稍后";
+                        return;
+                    }
                     allowClose = true;
                     dialog.Hide();
-                    StartInstaller(setupPath);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    // 用户取消下载；对话框关闭，不启动安装程序。
                 }
                 catch (Exception error)
                 {
-                    progress.Visibility = Visibility.Collapsed;
-                    status.Text = "更新失败：" + error.Message;
-                    dialog.IsPrimaryButtonEnabled = true;
-                    dialog.PrimaryButtonText = "重试下载";
+                    if (ReferenceEquals(downloadCts, cts))
+                    {
+                        progress.Visibility = Visibility.Collapsed;
+                        status.Text = "更新失败：" + error.Message;
+                        dialog.IsPrimaryButtonEnabled = true;
+                        dialog.PrimaryButtonText = "重试下载";
+                        if (!update.Forced) dialog.CloseButtonText = "稍后";
+                    }
+                }
+                finally
+                {
+                    if (ReferenceEquals(downloadCts, cts))
+                    {
+                        downloadCts = null;
+                        downloading = false;
+                        updateWorkInProgress = false;
+                    }
+                    cts.Dispose();
                 }
             };
             await dialog.ShowAsync();
@@ -153,13 +220,14 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task<string> DownloadUpdateAsync(UpdateInfo update, Action<double> onProgress)
+    private static async Task<string> DownloadUpdateAsync(UpdateInfo update, Action<double> onProgress,
+        CancellationToken cancellationToken)
     {
         var handler = new HttpClientHandler { AllowAutoRedirect = true };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Rolithax-Launcher-Updater/1.0");
         using var request = new HttpRequestMessage(HttpMethod.Get, update.Url);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         var finalUri = response.RequestMessage?.RequestUri;
         if (finalUri is null || finalUri.Scheme != Uri.UriSchemeHttps || !IsTrustedUpdateHost(finalUri.Host))
@@ -173,7 +241,7 @@ public sealed partial class MainWindow
         var partial = Path.Combine(directory, WindowsSetupAsset + ".part");
         try
         {
-            await using (var input = await response.Content.ReadAsStreamAsync())
+            await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken))
             await using (var output = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None))
             using (var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
@@ -181,11 +249,12 @@ public sealed partial class MainWindow
                 long done = 0;
                 while (true)
                 {
-                    var read = await input.ReadAsync(buffer);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var read = await input.ReadAsync(buffer, cancellationToken);
                     if (read == 0) break;
                     done += read;
                     if (done > MaxUpdateBytes) throw new InvalidOperationException("安装包大小异常");
-                    await output.WriteAsync(buffer.AsMemory(0, read));
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     digest.AppendData(buffer, 0, read);
                     if (length > 0) onProgress(Math.Clamp(done / (double)length, 0, 1));
                 }
@@ -220,7 +289,8 @@ public sealed partial class MainWindow
             UseShellExecute = true,
             WorkingDirectory = Path.GetDirectoryName(setupPath) ?? Path.GetTempPath(),
         };
-        Process.Start(info);
+        var process = Process.Start(info);
+        if (process is null) throw new InvalidOperationException("安装程序未能启动");
         // 安装程序会关闭并替换当前程序文件，留出启动时间后退出应用
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(1200);
@@ -233,10 +303,11 @@ public sealed partial class MainWindow
         timer.Start();
     }
 
-    private static async Task<ReleaseCandidate?> FetchLatestCandidateAsync()
+    private static async Task<ReleaseLookup> FetchLatestCandidateAsync()
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Rolithax-Launcher-Updater/1.0");
+        var anySucceeded = false;
         foreach (var endpoint in new[] { GitHubLatestApi, CnbLatestApi })
         {
             try
@@ -249,14 +320,15 @@ public sealed partial class MainWindow
                 if (!response.IsSuccessStatusCode) continue;
                 var json = await response.Content.ReadAsStringAsync();
                 var candidate = endpoint == GitHubLatestApi ? ParseGitHubRelease(json) : ParseCnbRelease(json);
-                if (candidate is not null) return candidate;
+                anySucceeded = true;
+                if (candidate is not null) return new ReleaseLookup(true, candidate);
             }
             catch
             {
                 // 换下一个元数据源
             }
         }
-        return null;
+        return new ReleaseLookup(anySucceeded, null);
     }
 
     private static ReleaseCandidate? ParseGitHubRelease(string json)
