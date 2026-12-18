@@ -47,7 +47,7 @@ Rolithax Launcher 是面向 MSLX Daemon 的多平台客户端。Android 支持�
 - 连接、创建、启动、停止、重启、删除和设置 Minecraft 服务端实例。
 - SignalR 实时控制台、命令发送、EULA 处理和 ANSI 日志着色。
 - 本机开服：按需安装 Android JRE、进程内 JVM、可选 Shizuku 增强引擎、前台服务保活。
-- 资源中心：Modrinth 资源、MSLAPI 服务端核心、Room 缓存、依赖/冲突检查和目标端安装。
+- 资源中心：Modrinth + CurseForge 聚合去重、国内镜像、资源详情页、自动版本/依赖/冲突解析、MSLAPI 服务端核心、Room 缓存与目标端安装。
 - 服务端文件管理、插件/模组管理、`server.properties` 编辑、备份与加密迁移。
 - 稳定版和 Beta 更新渠道、应用内下载校验（下载域名白名单与 SHA-256）、更新检查元数据 GitHub → CNB 回退、运行日志、崩溃报告与首次使用导览。
 - Android 外观页提供九组预设配色，每组均有浅色和深色色板。保存和迁移时使用原有种子色值，Android 12 及以上还可跟随系统壁纸取色。

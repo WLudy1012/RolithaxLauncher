@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.wludy.rolithax.launcher.data.resources.ALL_PROVIDERS_ID
 import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
 import kotlinx.coroutines.launch
 
@@ -37,6 +38,11 @@ internal fun ResourceProviderSelector(
         Text("资源来源", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
+                selected = providerId == ALL_PROVIDERS_ID,
+                onClick = { onProviderChange(ALL_PROVIDERS_ID) },
+                label = { Text("全部来源") },
+            )
+            FilterChip(
                 selected = providerId == "modrinth",
                 onClick = { onProviderChange("modrinth") },
                 label = { Text("Modrinth") },
@@ -47,15 +53,19 @@ internal fun ResourceProviderSelector(
                 label = { Text("CurseForge") },
             )
         }
+        Text(
+            text = when (providerId) {
+                ALL_PROVIDERS_ID -> "整合 Modrinth 与 CurseForge，按 slug 自动去重；下载优先走国内镜像，失败回退官方源。"
+                CURSEFORGE_PROVIDER_ID -> if (curseForgeKeyConfigured) "已配置个人 API Key（仅发送官方 API）；CurseForge 资源可安装到本机实例。"
+                else "CurseForge 已通过 MSLAPI 公共令牌与国内镜像接入，可直接检索；资源可安装到本机实例。"
+                else -> "Modrinth 官方接口优先，失败时自动回退国内镜像；下载自动尝试国内镜像。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (providerId == CURSEFORGE_PROVIDER_ID) {
-            Text(
-                text = if (curseForgeKeyConfigured) "可安装到本机实例。模组是否支持服务端请查看项目说明。"
-                else "填写官方 API Key 后可检索 CurseForge 模组。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             TextButton(onClick = { editingKey = true }) {
-                Text(if (curseForgeKeyConfigured) "管理 API Key" else "配置 API Key")
+                Text(if (curseForgeKeyConfigured) "管理个人 API Key" else "配置个人 API Key（可选）")
             }
         }
     }

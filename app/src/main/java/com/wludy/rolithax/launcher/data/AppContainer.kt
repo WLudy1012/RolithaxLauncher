@@ -9,6 +9,8 @@ import com.wludy.rolithax.launcher.data.resources.ModrinthApiFactory
 import com.wludy.rolithax.launcher.data.resources.ModrinthResourceProvider
 import com.wludy.rolithax.launcher.data.resources.ResourceDatabase
 import com.wludy.rolithax.launcher.data.resources.ResourceRepository
+import com.wludy.rolithax.launcher.data.resources.ResourceTranslatorFactory
+import com.wludy.rolithax.launcher.data.resources.UnifiedResourceProvider
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -43,18 +45,27 @@ class AppContainer(context: Context) {
 
     val resourceDatabase by lazy {
         Room.databaseBuilder(appContext, ResourceDatabase::class.java, "rolithax-resources.db")
-            .addMigrations(ResourceDatabase.MIGRATION_1_2)
+            .addMigrations(ResourceDatabase.MIGRATION_1_2, ResourceDatabase.MIGRATION_2_3)
             .build()
     }
 
     val resourceRepository by lazy {
+        val mslApi = ApiClient.buildMslServerCoreApi()
+        val translator = ResourceTranslatorFactory.create()
+        val modrinth = ModrinthResourceProvider(
+            ModrinthApiFactory.create(appContext),
+            ModrinthApiFactory.createMirror(appContext),
+            translator,
+        )
+        val curseforge = CurseForgeResourceProvider.create(settingsStore::readCurseForgeApiKey, mslApi)
         ResourceRepository(
             resourceDatabase,
             listOf(
-                ModrinthResourceProvider(ModrinthApiFactory.create(appContext)),
-                CurseForgeResourceProvider.create(settingsStore::readCurseForgeApiKey),
+                UnifiedResourceProvider(listOf(modrinth, curseforge)),
+                modrinth,
+                curseforge,
             ),
-            ApiClient.buildMslServerCoreApi(),
+            mslApi,
         )
     }
 

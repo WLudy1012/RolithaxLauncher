@@ -27,6 +27,7 @@
 21. **桌面端自动更新**：Windows 客户端启动检查 GitHub → CNB 的正式版元数据，展示发布说明，下载安装包并校验 SHA-256 后以静默参数运行 Inno Setup 完成原地升级；设置页可手动检查，`-Force` 版本不可跳过。Linux 客户端自动检查并下载校验 Linux 归档到下载目录，提示解压替换（运行中的安装目录不自动覆盖）。发布构建分别通过 `-p:Version` 与 `-ProlithaxVersion` 注入版本号。
 22. **CNB 桌面附件镜像**：CNB tag 流水线在 Release 创建后从 GitHub 下载 Windows/Linux 安装包，按 GitHub `SHA256SUMS.txt` 校验后上传为 CNB Release 附件；GitHub 不可达时跳过并告警，不影响 APK/JRE 发布。桌面端自动更新因此可从 CNB 完成，而不再受 GitHub 下载域限制。
 23. **质量审计修复批次**：Android 的 `server.properties` 仅在真正 404 时视为缺失，读取失败保留旧值并禁用保存；实例名消毒幂等并预留目录后缀，长名称不再死循环；本机启动传播取消/异常并收尾前台服务与唤醒锁；Shizuku 增强模式退出回同步覆盖除运行期暂存目录外的全部顶层条目并检查 tar 退出码。Windows 自动更新非强制下载可取消且不会静默安装，安装器启动失败保留对话框，元数据源全部不可用时报错而非“已是最新”，当前版本保留四段 Revision；Linux 更新归一化 `-Force` 当前版本、逐跳校验主机白名单并关闭响应体。桌面连接密钥缺失时仍可删除配置、退出确认不再被传输结束自动绕过、Schema 索引损坏可恢复、实例配置在对话框内校验、用户管理加载不再被 busy 门丢弃。验证以 Android/shared 单测、desktop 单测与 Windows 构建为准；Shizuku 与真实 Daemon 端到端仍需真机复测。
+24. **资源中心 CurseForge、镜像与自动决策**：参照 MSLX，CurseForge 通过 MSLAPI `v4/software/cf_token` 公共令牌与 MCIM 镜像接入，无用户 Key 也可检索；个人 Key 只发官方 API。Modrinth 官方 v3 失败回退 MCIM v2；搜索/详情接入 MCIM 中文摘要；下载候选统一为 MCIM → MSLMC 镜像 → 原始 CDN，逐候选校验主机、摘要与长度。默认“全部来源”并行聚合 Modrinth/CurseForge，按 slug/名称去重并交替合并。资源列表点击进入详情页，不再弹版本选择；购物清单只保存项目，统一下载前由纯 Kotlin `ResourceResolver` 解析：release 优先且发布时间新优先、递归补齐必需依赖、尊重固定版本、双向不兼容检查、同分类文件名冲突检测与 DFS 回溯；无解时返回空集和中文阻断原因，并在清单中展示自动选择/补齐/回退说明。CurseForge 当前支持模组与本机安装；云端 Daemon 安装仍由插件支持 Modrinth。真实网络冒烟验证了 MSLAPI 令牌 + MCIM CurseForge 搜索/详情/版本/自动解析 Lithium，及 Modrinth 镜像搜索/详情/版本；Android 模拟器实测“全部来源”合并列表、Fabric API 与 CurseForge Lithium 详情→清单自动解析→镜像下载校验→安装到本机实例成功。本轮同时修复更新下载取消竞态（唯一文件/任务代际）、服务端核心下载域名白名单、重置 API Key 的失效警告。
 
 ## 当前实现依据
 
@@ -35,7 +36,7 @@
 - Rolithax 插件中心移至 WebPanel 一级菜单；插件支持按功能开关扩展 API，实例图标支持 Media Scoped Token，最低 Daemon 版本为 1.7.3。
 - 代码、资源和 Native 库已完成 Rolithax 命名（`RolithaxUi`、`DaemonApi`、`librolithaxvm.so` 等）。保留的 `mslx`/`MSLX` 标识均为外部契约或兼容读取：插件路由、`mslxp1:` 配对前缀、`MSLX://` 协议 URI、Keystore 别名、CI 变量 `MSLX_MAVEN_*`，以及导入时仍接受的旧备份魔数 `MSLX-BACKUP`（新备份使用 `RLTX-BACKUP` 和 `.rlxb`）。
 - 当前本机引擎包含进程内 JVM 和 Shizuku 增强模式，运行时、实例和资源安装均以当前源码为准。
-- Android 资源中心支持 Modrinth、CurseForge 模组和 MSLAPI 核心接口。Modrinth v3 版本查询按游戏版本和加载器过滤，整合包按实际加载器分类。浏览筛选可跟随目标实例或手动覆盖，两种模式使用相同的在线和缓存版本判断。已核验 Modrinth v3 的公共筛选端点。
+- Android 资源中心默认聚合 Modrinth 与 CurseForge 模组并去重，支持 MSLAPI 核心接口；详情页无手动版本选择，安装前由 `ResourceResolver` 自动解析与回溯。Modrinth 官方 v3 与 MCIM v2 镜像、CurseForge 公共令牌/MCIM 镜像、MCIM/MSLMC 下载镜像与官方回退均已接入；公开令牌不落盘、不记日志，个人 Key 只发官方 API。
 - Android 与 Windows 的连接选择器并列提供 MSLX Daemon、MCSL Future、MCSManager 10 和 Pterodactyl。三种第三方面板共用协议适配，支持实例列表、电源和原始控制台。 [设置与验证范围](remote-panels.md)
 - Windows 工作区使用 WinUI 3 的 Fluent 控件、系统主题和 DPI 缩放。控制台、文件、设置和插件从同一个实例工作区进入，远端操作保留节点和实例身份。
 - Android 与 WinUI 3 提供独立的 Schema 插件中心。SDK 3 增加本地缓存的媒体、原生组合控件、版本预检、MCDR 文件动作和 Worker 预设任务。插件按实例绑定和授权，已有 SDK 1、2 包仍可导入。 [格式与授权](rolithax-schema.md)
@@ -53,7 +54,7 @@
 - 更新元数据 CNB 回退的真实网络路径：GitHub 不可达时的回退触发、弱网下 JSON/标签页解析、CNB 页面结构变化时的失败关闭行为（本地测试覆盖解析、摘要配对与回退逻辑，真实断网/弱网仍需真机复测）。
 - 跨设备加密备份恢复、旧版本迁移、异常中断后的临时文件清理。
 - MSLAPI、Modrinth 和插件服务端返回数据的真实兼容性；本地编译不能替代接口实测。
-- 三种第三方面板的真实部署连接、实例管理与控制台，及使用官方 Key 的 CurseForge 搜索和本机安装。 [第三方面板](remote-panels.md) [资源中心](resource-center.md)
+- 三种第三方面板的真实部署连接、实例管理与控制台；CurseForge 公共令牌/MCIM 镜像与镜像下载已在模拟器和真实网络验证，真机网络环境仍需复测。 [第三方面板](remote-panels.md) [资源中心](resource-center.md)
 - Windows 和 Linux 桌面与真实 Daemon 的连接、实例控制、文件与属性编辑、资源安装、系统密钥库存取及窗口交互仍需在对应平台和服务端环境进行端到端验收。
 - Schema 3 的真实 MCDR 部署、视频播放和 Worker 独立低权限账户部署仍需运行验证。
 - HarmonyOS NEXT 已验证 ARM64 领域库与 N-API 桥交叉链接，HAP 打包、设备安装和真实 Daemon 交互仍需华为 SDK 与设备环境。

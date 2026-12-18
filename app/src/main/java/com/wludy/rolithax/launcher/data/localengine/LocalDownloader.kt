@@ -28,8 +28,9 @@ object LocalDownloader {
         url: String,
         target: File,
         expectedSha256: String,
+        allowedHosts: Set<String>? = null,
         onProgress: (Float) -> Unit = {},
-    ): File = downloadVerified(url, target, expectedSha256, "SHA-256", onProgress)
+    ): File = downloadVerified(url, target, expectedSha256, "SHA-256", onProgress, allowedHosts = allowedHosts)
 
     suspend fun downloadVerified(
         url: String,

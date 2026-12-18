@@ -32,6 +32,16 @@ class ResourceRepository(
     private val dao = database.resourceDao()
     private val gson = Gson()
     private val providerRegistry = providers.associateBy { it.id.lowercase() }
+    private val resolver = ResourceResolver(object : ResourceCatalog {
+        override suspend fun project(providerId: String, projectId: String): ResourceProject? =
+            loadProject(providerId, projectId)
+
+        override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
+            versionsFor(project, filter.copy(providerId = providerId))
+
+        override suspend fun projectIdForVersion(providerId: String, versionId: String): String? =
+            this@ResourceRepository.projectIdForVersion(providerId, versionId)
+    })
 
     @OptIn(ExperimentalPagingApi::class)
     fun projects(filter: ResourceFilter): Flow<PagingData<ResourceProject>> =
@@ -40,7 +50,7 @@ class ResourceRepository(
             remoteMediator = ResourceRemoteMediator(database, providerFor(filter.providerId), filter),
             pagingSourceFactory = { dao.pagingSource(filter.key) },
         ).flow
-            .mapEntities(filter.providerId)
+            .mapEntities()
 
     suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion> =
         versionsWithStatus(projectId, filter).versions
@@ -69,18 +79,61 @@ class ResourceRepository(
         null
     }
 
-    suspend fun addToCart(instanceKey: String, project: ResourceProject, version: ResourceVersion, providerId: String) {
-        val source = providerFor(providerId).id.lowercase()
+    suspend fun loadProject(providerId: String, projectId: String): ResourceProject? =
+        providerFor(providerId).project(projectId)
+
+    suspend fun versionsFor(project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> {
+        val providerId = project.providerId?.takeIf(String::isNotBlank) ?: filter.providerId
+        return providerFor(providerId).versions(project.id, filter.copy(providerId = providerId))
+            .filter(filter::matchesVersion)
+            .distinctBy { it.id }
+    }
+
+    suspend fun resolveCart(
+        entries: List<ResourceCartEntry>,
+        gameVersion: String,
+        loader: String,
+    ): ResourceResolution = resolver.resolve(entries, gameVersion, loader)
+
+    /** 详情页：按项目所属来源获取完整描述；网络异常向上抛出，由页面展示重试。 */
+    suspend fun details(project: ResourceProject): ResourceProject {
+        val providerId = project.providerId?.takeIf(String::isNotBlank) ?: error("资源来源缺失")
+        val detail = providerFor(providerId).project(project.id)
+            ?: return project.copy(providerId = providerId)
+        return project.copy(
+            name = detail.name.ifBlank { project.name },
+            summary = detail.summary.ifBlank { project.summary },
+            author = detail.author.ifBlank { project.author },
+            iconUrl = detail.iconUrl ?: project.iconUrl,
+            downloads = maxOf(detail.downloads, project.downloads),
+            updatedAt = detail.updatedAt.ifBlank { project.updatedAt },
+            type = detail.type.ifBlank { project.type },
+            loaders = detail.loaders.ifEmpty { project.loaders },
+            gameVersions = detail.gameVersions.ifEmpty { project.gameVersions },
+            serverCompatible = detail.serverCompatible,
+            clientCompatible = detail.clientCompatible,
+            providerId = providerId,
+            slug = detail.slug ?: project.slug,
+            description = detail.description ?: project.description,
+        )
+    }
+
+    /** 新流程只保存资源项目；具体版本在统一下载前自动解析。 */
+    suspend fun addToCart(instanceKey: String, project: ResourceProject) {
+        val source = project.providerId?.lowercase()?.takeIf(String::isNotBlank)
+            ?: error("资源来源缺失，无法加入清单")
+        providerFor(source)
         val id = "$source:${project.id}"
+        val safeProject = project.copy(providerId = source)
         dao.putCartItem(
             ResourceCartEntity(
                 projectId = id,
                 instanceKey = instanceKey,
                 provider = source,
                 type = project.type,
-                versionId = version.id,
-                projectJson = gson.toJson(project),
-                versionJson = gson.toJson(version),
+                versionId = AUTO_VERSION_ID,
+                projectJson = gson.toJson(safeProject),
+                versionJson = gson.toJson(autoVersion()),
                 addedAt = System.currentTimeMillis(),
             ),
         )
@@ -92,110 +145,31 @@ class ResourceRepository(
     suspend fun cart(instanceKey: String): List<ResourceCartEntry> = dao.cart(instanceKey).mapNotNull { row ->
         runCatching {
             ResourceCartEntry(
-                gson.fromJson(row.projectJson, ResourceProject::class.java),
+                gson.fromJson(row.projectJson, ResourceProject::class.java).copy(providerId = row.provider),
                 gson.fromJson(row.versionJson, ResourceVersion::class.java),
                 row.provider,
             )
         }.getOrNull()
     }
 
+    fun autoVersion(): ResourceVersion = ResourceVersion(
+        id = AUTO_VERSION_ID,
+        name = "下载时自动解析",
+        number = "自动解析",
+        gameVersions = emptyList(),
+        loaders = emptyList(),
+        files = emptyList(),
+        dependencies = emptyList(),
+        serverCompatible = false,
+    )
+
     suspend fun clearCart(instanceKey: String) = dao.clearCart(instanceKey)
 
-    suspend fun validateCart(
-        instanceKey: String,
-        entries: List<ResourceCartEntry>,
-        gameVersion: String,
-        loader: String,
-    ): List<ResourceIssue> {
-        val issues = mutableListOf<ResourceIssue>()
-        val selected = entries.associateBy { resourceKey(it.providerId, it.project.id) }.toMutableMap()
-        val queue = ArrayDeque(entries)
-        val checked = mutableSetOf<String>()
-        while (queue.isNotEmpty()) {
-            val entry = queue.removeFirst()
-            if (!checked.add(resourceKey(entry.providerId, entry.project.id))) continue
-            if (checked.size > MAX_DEPENDENCIES) {
-                issues += ResourceIssue(ResourceIssue.Severity.BLOCKING, "依赖数量超过安全上限，无法继续检查")
-                break
-            }
-            entry.version.dependencies.forEach { dependency ->
-                val projectId = dependency.projectId ?: dependency.versionId?.let { projectIdForVersion(entry.providerId, it) }
-                if (projectId.isNullOrBlank()) {
-                    if (dependency.type == "required") {
-                        issues += ResourceIssue(ResourceIssue.Severity.BLOCKING, "${entry.project.name} 有无法识别的必需依赖")
-                    }
-                    return@forEach
-                }
-                val normalizedId = resourceKey(entry.providerId, projectId)
-                when (dependency.type) {
-                    "incompatible" -> selected[normalizedId]?.let { existing ->
-                        issues += ResourceIssue(
-                            ResourceIssue.Severity.BLOCKING,
-                            "${entry.project.name} 与 ${existing.project.name} 不兼容",
-                            setOf(entry.project.id, existing.project.id),
-                        )
-                    }
-                    "required" -> {
-                        val existing = selected[normalizedId]
-                        if (existing != null) {
-                            if (!dependency.versionId.isNullOrBlank() && existing.version.id != dependency.versionId) {
-                                issues += ResourceIssue(
-                                    ResourceIssue.Severity.BLOCKING,
-                                    "${existing.project.name} 需要指定版本 ${dependency.versionId}",
-                                    setOf(entry.project.id, existing.project.id),
-                                )
-                            }
-                        } else {
-                            val requiredProject = project(projectId, entry.providerId)
-                            val type = requiredProject?.type ?: "mod"
-                            val candidates = versions(
-                                projectId,
-                                ResourceFilter(type, gameVersion = gameVersion, loader = loader, serverOnly = true, providerId = entry.providerId),
-                            )
-                            val requiredVersion = dependency.versionId?.let { id -> candidates.firstOrNull { it.id == id } }
-                                ?: candidates.firstOrNull { it.serverCompatible }
-                            if (requiredProject != null && requiredVersion?.isCompatibleWith(gameVersion, loader, type) == true && requiredProject.serverCompatible) {
-                                val added = ResourceCartEntry(requiredProject, requiredVersion, entry.providerId)
-                                selected[normalizedId] = added
-                                queue.addLast(added)
-                                issues += ResourceIssue(ResourceIssue.Severity.INFO, "已加入必需依赖：${requiredProject.name}", setOf(projectId))
-                            } else {
-                                issues += ResourceIssue(
-                                    ResourceIssue.Severity.BLOCKING,
-                                    "缺少必需依赖 ${requiredProject?.name ?: projectId}，无法找到服务端兼容版本",
-                                    setOf(entry.project.id, projectId),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (gameVersion.isNotBlank() && entry.version.gameVersions.isNotEmpty() && gameVersion !in entry.version.gameVersions) {
-                issues += ResourceIssue(ResourceIssue.Severity.BLOCKING, "${entry.project.name} 不支持 Minecraft $gameVersion", setOf(entry.project.id))
-            }
-            val targetLoaders = resourceTargetLoaders(entry.project.type, loader)
-            if (targetLoaders.isNotEmpty() && entry.version.loaders.isNotEmpty() && entry.version.loaders.none { it.lowercase() in targetLoaders }) {
-                issues += ResourceIssue(ResourceIssue.Severity.BLOCKING, "${entry.project.name} 不支持 $loader", setOf(entry.project.id))
-            }
-            if (!entry.project.serverCompatible || !entry.version.serverCompatible) {
-                issues += ResourceIssue(ResourceIssue.Severity.BLOCKING, "${entry.project.name} 不支持服务端安装", setOf(entry.project.id))
-            }
-        }
-
-        val originalIds = entries.mapTo(mutableSetOf()) { resourceKey(it.providerId, it.project.id) }
-        selected.values.filter { resourceKey(it.providerId, it.project.id) !in originalIds }
-            .forEach { addToCart(instanceKey, it.project, it.version, it.providerId) }
-        return issues.distinctBy { it.message }
-    }
-
-    private suspend fun projectIdForVersion(providerId: String, versionId: String): String? =
+    suspend fun projectIdForVersion(providerId: String, versionId: String): String? =
         providerFor(providerId).projectIdForVersion(versionId)
 
     private fun providerFor(providerId: String): ResourceProvider =
         providerRegistry[providerId.lowercase()] ?: error("尚未配置资源来源：$providerId")
-
-    private fun resourceKey(providerId: String, projectId: String): String =
-        "${providerId.lowercase()}:${projectId.lowercase()}"
 
     suspend fun mslApiServerCores(): List<ResourceProject> = runCatching {
         val data = mslApi.classify().data ?: throw IllegalStateException("MSLAPI 未返回核心列表")
@@ -263,7 +237,7 @@ class ResourceRepository(
     companion object {
         const val PAGE_SIZE = 20
         const val CORE_QUERY_KEY = "mslapi:server-cores"
-        private const val MAX_DEPENDENCIES = 100
+        const val AUTO_VERSION_ID = "__auto__"
     }
 }
 
@@ -344,8 +318,8 @@ private class ResourceRemoteMediator(
     }
 }
 
-private fun Flow<PagingData<ResourceItemEntity>>.mapEntities(providerId: String): Flow<PagingData<ResourceProject>> =
-    map { data -> data.map { it.toDomain().copy(providerId = providerId) } }
+private fun Flow<PagingData<ResourceItemEntity>>.mapEntities(): Flow<PagingData<ResourceProject>> =
+    map { data -> data.map { it.toDomain() } }
 
 private fun ResourceProject.toEntity(queryKey: String, position: Int) = ResourceItemEntity(
     queryKey = queryKey,
@@ -362,6 +336,7 @@ private fun ResourceProject.toEntity(queryKey: String, position: Int) = Resource
     gameVersions = gameVersions.joinToString(","),
     serverCompatible = serverCompatible,
     clientCompatible = clientCompatible,
+    providerId = this.providerId ?: "modrinth",
 )
 
 private fun ResourceItemEntity.toDomain() = ResourceProject(
@@ -377,6 +352,7 @@ private fun ResourceItemEntity.toDomain() = ResourceProject(
     gameVersions = gameVersions.split(',').filter(String::isNotBlank),
     serverCompatible = serverCompatible,
     clientCompatible = clientCompatible,
+    providerId = this.providerId,
 )
 
 private fun parseVersion(json: JsonObject): ResourceVersion? {

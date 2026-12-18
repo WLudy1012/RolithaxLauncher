@@ -10,6 +10,7 @@ import com.wludy.rolithax.launcher.data.AppLogger
 import com.wludy.rolithax.launcher.data.AppUpdateInfo
 import com.wludy.rolithax.launcher.data.UpdateChannel
 import com.wludy.rolithax.launcher.data.remote.ApiClient
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,6 +65,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 进行中的 APK 下载任务；用于取消与状态收尾。 */
     private var downloadJob: Job? = null
+    private var downloadGeneration = 0L
 
     init {
         _state.update { it.copy(currentVersion = currentVersion) }
@@ -153,6 +155,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     fun skip() {
         retryJob?.cancel()
         retryJob = null
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         _state.update {
@@ -199,7 +202,8 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         _state.update { it.copy(downloading = true, downloadProgress = 0f, progressIndeterminate = false) }
-        downloadJob = viewModelScope.launch {
+        val generation = ++downloadGeneration
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val context = getApplication<Application>()
             var downloaded: File? = null
             var lastError: Throwable? = null
@@ -208,7 +212,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(downloadProgress = 0f, progressIndeterminate = false) }
                     try {
                         downloaded = withContext(Dispatchers.IO) {
-                            downloadToFile(context, source.url, source.sha256)
+                            downloadToFile(context, source.url, source.sha256, generation)
                         }
                         lastError = null
                         break
@@ -220,11 +224,15 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             } finally {
-                _state.update {
-                    it.copy(downloading = false, downloadProgress = 0f, progressIndeterminate = false)
+                if (downloadJob === currentCoroutineContext()[Job]) {
+                    _state.update {
+                        it.copy(downloading = false, downloadProgress = 0f, progressIndeterminate = false)
+                    }
+                    downloadJob = null
                 }
-                downloadJob = null
             }
+            currentCoroutineContext().ensureActive()
+            if (generation != downloadGeneration) return@launch
             val file = downloaded
             if (file != null) {
                 AppLogger.i("Update", "APK 下载完成 ${file.length()} bytes")
@@ -235,10 +243,13 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 _message.tryEmit("APK 下载失败：${lastError?.message ?: "未知错误"}")
             }
         }
+        downloadJob = job
+        job.start()
     }
 
     /** 取消进行中的下载（保留更新弹窗，可重新下载）。 */
     fun cancelDownload() {
+        downloadGeneration++
         downloadJob?.cancel()
         downloadJob = null
         _state.update { it.copy(downloading = false, downloadProgress = 0f, progressIndeterminate = false) }
@@ -255,7 +266,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
      * 不能交给 OkHttp 自动跟随——那样只能校验最终地址，中间的不可信跳转仍会收到请求，
      * 与「下载域名每一次重定向后都要校验」的契约不符。
      */
-    private suspend fun downloadToFile(context: Context, url: String, expectedSha256: String): File {
+    private suspend fun downloadToFile(context: Context, url: String, expectedSha256: String, generation: Long): File {
         var current = trustedUpdateUrl(url.toHttpUrlOrNull())
             ?: throw IllegalStateException("下载地址不受信任")
         var redirects = 0
@@ -280,10 +291,11 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
                 val body = r.body ?: throw IllegalStateException("响应为空")
                 val total = body.contentLength()
-                _state.update { it.copy(progressIndeterminate = total <= 0) }
+                if (generation == downloadGeneration) _state.update { it.copy(progressIndeterminate = total <= 0) }
                 val dir = File(context.filesDir, "apks").apply { mkdirs() }
-                val target = File(dir, "rolithax-update.apk")
-                val partial = File(dir, "rolithax-update.apk.part")
+                val nonce = java.util.UUID.randomUUID().toString()
+                val target = File(dir, "rolithax-update-$nonce.apk")
+                val partial = File(dir, "rolithax-update-$nonce.apk.part")
                 partial.delete()
                 val digest = MessageDigest.getInstance("SHA-256")
                 try {
@@ -300,8 +312,10 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                                 digest.update(buffer, 0, read)
                                 downloaded += read
                                 if (total > 0) {
-                                    _state.update {
-                                        it.copy(downloadProgress = downloaded.toFloat() / total)
+                                    if (generation == downloadGeneration) {
+                                        _state.update {
+                                            it.copy(downloadProgress = downloaded.toFloat() / total)
+                                        }
                                     }
                                 }
                             }

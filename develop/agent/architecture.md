@@ -67,7 +67,7 @@ ViewModel 通过 `AndroidViewModel` 获取 Application，再从容器取得仓�
 
 ### 资源中心
 
-`ResourceProvider` 抽象资源来源，分别接入 Modrinth v3 和 CurseForge 官方 API。MSLAPI 服务端核心由独立接口提供。`ResourceRepository` 负责 Provider 调用、Room 缓存、Paging/RemoteMediator、ETag 增量刷新、版本缓存、依赖关系和安装前校验。 [资源中心](resource-center.md)
+`ResourceProvider` 抽象资源来源：Modrinth（官方 v3 + MCIM v2 镜像回退）、CurseForge（MSLAPI 公共令牌 + MCIM 镜像/官方回退）和聚合去重 Provider（`all`）。`ResourceRepository` 负责 Provider 调用、Room 缓存、Paging/RemoteMediator、ETag 增量刷新、项目详情与自动解析编排；`ResourceResolver` 负责兼容版本选择、必需依赖、冲突回溯与阻断说明；`LocalResourceInstaller` 负责镜像候选回退下载与校验提交。MSLAPI 服务端核心由独立接口提供。 [资源中心](resource-center.md)
 
 ## UI 与导航
 

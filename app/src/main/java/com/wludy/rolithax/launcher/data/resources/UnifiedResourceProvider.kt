@@ -1,0 +1,98 @@
+package com.wludy.rolithax.launcher.data.resources
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+internal const val ALL_PROVIDERS_ID = "all"
+
+/**
+ * 聚合 Modrinth / CurseForge 搜索：并行取首批结果、按 slug/名称去重并交替排序，
+ * 让不同来源都有机会出现在前面。分页采用一次性首批窗口，避免两个独立游标拼页错位。
+ */
+class UnifiedResourceProvider(
+    providers: List<ResourceProvider>,
+    private val perProviderLimit: Int = 30,
+) : ResourceProvider {
+    override val id = ALL_PROVIDERS_ID
+    private val sources = providers.filter { it.id != ALL_PROVIDERS_ID }
+
+    private fun activeProviders(type: String): List<ResourceProvider> = sources.filter { provider ->
+        provider.id != CURSEFORGE_PROVIDER_ID || type == "mod"
+    }
+
+    override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage {
+        if (offset > 0) return ResourceSearchPage(emptyList(), 0, 0, null)
+        val active = activeProviders(filter.type)
+        if (active.isEmpty()) return ResourceSearchPage(emptyList(), 0, 0, null)
+        val target = maxOf(limit, perProviderLimit).coerceAtMost(100)
+        val errors = mutableListOf<Throwable>()
+        val pages = coroutineScope {
+            active.map { provider ->
+                async {
+                    try {
+                        val providerFilter = filter.copy(
+                            providerId = provider.id,
+                            serverOnly = filter.serverOnly && provider.id != CURSEFORGE_PROVIDER_ID,
+                        )
+                        val page = provider.search(providerFilter, target, 0, null)
+                        if (provider.id == CURSEFORGE_PROVIDER_ID) {
+                            page.copy(projects = page.projects.filter { matchesCrossProviderFilter(it, filter) })
+                        } else {
+                            page
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Throwable) {
+                        synchronized(errors) { errors += error }
+                        ResourceSearchPage(emptyList(), 0, 0, null)
+                    }
+                }
+            }.awaitAll()
+        }
+        if (pages.all { it.projects.isEmpty() } && errors.isNotEmpty() && errors.size == active.size) {
+            throw IllegalStateException("所有资源来源均不可用：${errors.first().message ?: "网络错误"}", errors.first())
+        }
+        val merged = mutableListOf<ResourceProject>()
+        val seen = mutableSetOf<String>()
+        val maxSize = pages.maxOfOrNull { it.projects.size } ?: 0
+        for (index in 0 until maxSize) {
+            for (page in pages) {
+                val project = page.projects.getOrNull(index) ?: continue
+                val key = projectDedupeKey(project)
+                if (seen.add(key)) merged += project
+            }
+        }
+        val limited = merged.take(target)
+        return ResourceSearchPage(
+            projects = limited,
+            totalHits = limited.size,
+            resultCount = limited.size,
+            etag = null,
+        )
+    }
+
+    override suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion> =
+        throw UnsupportedOperationException("聚合来源请按项目所属来源查询版本")
+
+    override suspend fun project(projectId: String): ResourceProject? =
+        throw UnsupportedOperationException("聚合来源请按项目所属来源查询详情")
+
+    override suspend fun projectIdForVersion(versionId: String): String? =
+        throw UnsupportedOperationException("聚合来源请按项目所属来源反查版本")
+}
+
+internal fun projectDedupeKey(project: ResourceProject): String {
+    val slug = project.slug?.trim()?.lowercase().orEmpty()
+    if (slug.isNotEmpty()) return "slug:$slug"
+    val normalized = project.name.lowercase().filter(Char::isLetterOrDigit)
+    return if (normalized.isNotEmpty()) "name:$normalized" else "${project.providerId.orEmpty()}:${project.id.lowercase()}"
+}
+
+private fun matchesCrossProviderFilter(project: ResourceProject, filter: ResourceFilter): Boolean {
+    if (filter.gameVersion.isNotBlank() && project.gameVersions.isNotEmpty() && filter.gameVersion !in project.gameVersions) return false
+    val accepted = resourceSearchLoaders(filter.type, filter.loader)
+    if (accepted.isNotEmpty() && project.loaders.isNotEmpty() && project.loaders.none { it.lowercase() in accepted }) return false
+    return true
+}

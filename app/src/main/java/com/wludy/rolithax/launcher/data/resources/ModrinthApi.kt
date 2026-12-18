@@ -39,8 +39,13 @@ interface ModrinthApi {
 }
 
 object ModrinthApiFactory {
-    fun create(context: Context): ModrinthApi {
-        val cacheDir = java.io.File(context.cacheDir, "http/modrinth-v3").apply { mkdirs() }
+    fun create(context: Context): ModrinthApi = build(context, "https://api.modrinth.com/v3/", "http/modrinth-v3")
+
+    /** MCIM 镜像沿用 Modrinth v2 路径；字段较旧，解析器向下兼容。 */
+    fun createMirror(context: Context): ModrinthApi = build(context, "https://mod.mcimirror.top/modrinth/v2/", "http/modrinth-mirror")
+
+    private fun build(context: Context, baseUrl: String, cacheName: String): ModrinthApi {
+        val cacheDir = java.io.File(context.cacheDir, cacheName).apply { mkdirs() }
         val client = OkHttpClient.Builder()
             .cache(Cache(cacheDir, 32L * 1024 * 1024))
             .addInterceptor { chain ->
@@ -55,7 +60,7 @@ object ModrinthApiFactory {
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         return Retrofit.Builder()
-            .baseUrl("https://api.modrinth.com/v3/")
+            .baseUrl(baseUrl)
             .client(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

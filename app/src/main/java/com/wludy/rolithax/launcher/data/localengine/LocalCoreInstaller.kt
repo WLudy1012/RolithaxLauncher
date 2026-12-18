@@ -14,6 +14,8 @@ import java.io.File
  */
 class LocalCoreInstaller(
     private val repository: InstanceRepository,
+    /** 生产固定为 MSLAPI 下载域名；仅允许单测显式传 null 使用本地 MockWebServer。 */
+    private val allowedHosts: Set<String>? = CORE_DOWNLOAD_HOSTS,
 ) {
 
     /** 从 MSLAPI 获取可下载核心名（vanilla/插件服常用子集，需与 v4/mirrors 字段一致）。 */
@@ -49,7 +51,7 @@ class LocalCoreInstaller(
         serverDir.mkdirs()
         val target = File(serverDir, ServerFiles.SERVER_JAR_NAME)
         withContext(Dispatchers.IO) {
-            LocalDownloader.download(url, target, sha256) { onProgress(it) }
+            LocalDownloader.download(url, target, sha256, allowedHosts = allowedHosts) { onProgress(it) }
         }
         AppLogger.i(
             "LocalCore",
@@ -81,7 +83,7 @@ class LocalCoreInstaller(
         serverDir.mkdirs()
         val target = File(serverDir, ServerFiles.SERVER_JAR_NAME)
         withContext(Dispatchers.IO) {
-            LocalDownloader.download(url, target, sha256) { onProgress(it) }
+            LocalDownloader.download(url, target, sha256, allowedHosts = allowedHosts) { onProgress(it) }
         }
         AppLogger.i("LocalCore", "核心下载完成（URL）：$core $version → ${target.absolutePath}")
         val finalMeta = ServerFiles.complete(
@@ -107,7 +109,7 @@ class LocalCoreInstaller(
         for ((index, candidate) in candidates.withIndex()) {
             val (url, sha) = candidate
             try {
-                LocalDownloader.download(url, target, sha) { progress ->
+                LocalDownloader.download(url, target, sha, allowedHosts = allowedHosts) { progress ->
                     onProgress((index + progress) / candidates.size)
                 }
                 break
@@ -122,3 +124,6 @@ class LocalCoreInstaller(
         target to finalMeta
     }
 }
+
+/** MSLAPI 公开/鉴权核心下载域名；核心安装不允许任意 CDN 或用户提供的地址。 */
+private val CORE_DOWNLOAD_HOSTS = setOf("file-ovo.mslmc.cn", "file.mslmc.cn")

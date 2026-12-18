@@ -36,4 +36,8 @@ interface MslServerCoreApi {
         @Path("version") version: String,
         @Query("build") build: String = "latest",
     ): ApiResponse<ServerCoreDownloadInfo>
+
+    /** CurseForge 公共 API 令牌（Base64 文本）；解码后仅作为 x-api-key 请求头发送，禁止记录日志。 */
+    @GET("software/cf_token")
+    suspend fun curseForgeToken(): ApiResponse<String>
 }

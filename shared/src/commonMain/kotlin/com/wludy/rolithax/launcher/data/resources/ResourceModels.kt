@@ -25,6 +25,8 @@ data class ResourceProject(
     val serverCompatible: Boolean,
     val clientCompatible: Boolean = true,
     val providerId: String? = null,
+    val slug: String? = null,
+    val description: String? = null,
 )
 
 data class ResourceFile(
@@ -50,6 +52,10 @@ data class ResourceVersion(
     val files: List<ResourceFile>,
     val dependencies: List<ResourceDependency>,
     val serverCompatible: Boolean,
+    /** ISO-8601 发布时间，用于自动版本决策。 */
+    val publishedAt: String? = null,
+    /** release / beta / alpha；未知时为空。 */
+    val releaseType: String? = null,
 )
 
 fun ResourceVersion.isCompatibleWith(gameVersion: String, loader: String, type: String = "mod"): Boolean =
