@@ -18,6 +18,8 @@ interface ResourceProvider {
     suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage
     suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion>
     suspend fun project(projectId: String): ResourceProject?
+    /** 可选类型上下文（mod/plugin/...）；多类型项目详情解析时优先采用。 */
+    suspend fun project(projectId: String, typeHint: String?): ResourceProject? = project(projectId)
     suspend fun projectIdForVersion(versionId: String): String?
 }
 
@@ -101,11 +103,13 @@ internal class ModrinthResourceProvider(
         return response.body().orEmpty().mapNotNull { parseVersion(it, filter.type) }
     }
 
-    override suspend fun project(projectId: String): ResourceProject? {
+    override suspend fun project(projectId: String): ResourceProject? = project(projectId, null)
+
+    override suspend fun project(projectId: String, typeHint: String?): ResourceProject? {
         val project = withMirror { source ->
             val response = source.project(projectId)
             if (!response.isSuccessful) throw HttpException(response)
-            response.body()?.let { parseProject(it, "", "modrinth", includeDescription = true) }
+            response.body()?.let { parseProject(it, typeHint.orEmpty(), "modrinth", includeDescription = true) }
         } ?: return null
         val translations = runCatching { translator.translateModrinth(listOf(project.id)) }.getOrDefault(emptyMap())
         val translated = translations[project.id]?.takeIf(String::isNotBlank) ?: return project

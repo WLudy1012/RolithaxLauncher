@@ -142,6 +142,23 @@ class ModrinthMirrorProviderTest {
         }
     }
 
+    @Test
+    fun mixedModPluginProjectWithBothLoaderKindsUsesTypeHintFromCaller(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val body = """
+                {"id":"NpvuJQoq","project_types":["mod","plugin"],"slug":"viabackwards","title":"ViaBackwards",
+                 "summary":"Compatibility layer","description":"Long body","author":"ViaVersion","downloads":100,
+                 "loaders":["fabric","paper","velocity"],"game_versions":["1.21.1"],
+                 "environment":["server_only"],"server_side":"required","client_side":"unsupported"}
+            """.trimIndent()
+            server.enqueue(MockResponse().setBody(body))
+            server.enqueue(MockResponse().setBody(body))
+            val provider = ModrinthResourceProvider(api(server))
+            assertEquals("plugin", requireNotNull(provider.project("NpvuJQoq", "plugin")).type)
+            assertEquals("mod", requireNotNull(provider.project("NpvuJQoq")).type)
+        }
+    }
+
     private fun api(server: MockWebServer): ModrinthApi = Retrofit.Builder()
         .baseUrl(server.url("/"))
         .addConverterFactory(GsonConverterFactory.create())

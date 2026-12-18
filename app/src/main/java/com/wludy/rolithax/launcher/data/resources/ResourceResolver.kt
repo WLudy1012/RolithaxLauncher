@@ -12,6 +12,10 @@ import kotlinx.coroutines.CancellationException
 interface ResourceCatalog {
     suspend fun project(providerId: String, projectId: String): ResourceProject?
 
+    /** 带上下文类型提示的详情查询；多类型项目（mod+plugin）可据此保留正确安装分类。 */
+    suspend fun project(providerId: String, projectId: String, typeHint: String?): ResourceProject? =
+        project(providerId, projectId)
+
     suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion>
 
     suspend fun projectIdForVersion(providerId: String, versionId: String): String?
@@ -295,7 +299,7 @@ private class ResolutionSession(
         var fetched: ResourceProject? = null
         var projectError: String? = null
         if (!target.isRoot) {
-            when (val lookup = fetchProject(target.providerId, target.projectId)) {
+            when (val lookup = fetchProject(target.providerId, target.projectId, target.fallbackType)) {
                 is Lookup.Failed -> projectError = lookup.description
                 is Lookup.Present -> fetched = lookup.value
             }
@@ -502,7 +506,8 @@ private class ResolutionSession(
             return null
         }
         // 跨 provider 等价资源：清单里已选中同 slug/名称的根或依赖时复用，不再重复安装另一来源的同一模组。
-        val dependencyProject = when (val lookup = fetchProject(providerId, targetProjectId)) {
+        val hasOtherProvider = rootSpecs.values.any { it.providerId != providerId } || state.assigned.values.any { it.providerId != providerId }
+        val dependencyProject = if (!hasOtherProvider) null else when (val lookup = fetchProject(providerId, targetProjectId, parentType)) {
             is Lookup.Present -> lookup.value
             is Lookup.Failed -> null
         }
@@ -594,11 +599,16 @@ private class ResolutionSession(
         }
     }
 
-    private suspend fun fetchProject(providerId: String, projectId: String): Lookup<ResourceProject?> {
-        val key = resourceKey(providerId, projectId)
+    private suspend fun fetchProject(
+        providerId: String,
+        projectId: String,
+        typeHint: String? = null,
+    ): Lookup<ResourceProject?> {
+        val baseKey = resourceKey(providerId, projectId)
+        val key = if (typeHint.isNullOrBlank()) baseKey else "$baseKey#${typeHint.lowercase()}"
         projectCache[key]?.let { return it }
         val lookup: Lookup<ResourceProject?> = try {
-            Lookup.Present(catalog.project(providerId, projectId))
+            Lookup.Present(if (typeHint.isNullOrBlank()) catalog.project(providerId, projectId) else catalog.project(providerId, projectId, typeHint))
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -827,8 +837,9 @@ private class ResolutionSession(
                 val sameProject = targetKey == projectKey ||
                     (ownerProviderId != providerId && targetTokens.isNotEmpty() && targetTokens.any(tokens::contains))
                 if (!sameProject) return false
-                // 固定 versionId 只在同一 provider 下有意义；跨来源等价项目按项目级不兼容处理。
-                return targetVersionId == null || (ownerProviderId == providerId && targetVersionId == versionId)
+                if (targetVersionId == null) return true
+                // 固定 versionId 只在同一 provider 下可精确比较；跨来源等价项目无法比较版本号，按项目级不兼容从严处理。
+                return if (ownerProviderId == providerId) targetVersionId == versionId else true
             }
             return targetVersionId != null && ownerProviderId == providerId && targetVersionId == versionId
         }

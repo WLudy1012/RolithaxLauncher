@@ -800,7 +800,7 @@ private fun FilterBar(
             )
             if (providerId == "all") {
                 Text(
-                    "“适配服务端”会即时过滤 Modrinth；CurseForge 的服务端兼容性在安装解析时按文件标签判断。",
+                    "“适配服务端”会即时过滤 Modrinth；CurseForge 搜索结果按 latestFiles 标签近似过滤，最终以安装解析时的文件标签为准。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

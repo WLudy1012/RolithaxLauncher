@@ -16,25 +16,25 @@ import com.wludy.rolithax.launcher.data.resources.ALL_PROVIDERS_ID
 import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
 import com.wludy.rolithax.launcher.data.resources.LocalResourceInstaller
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
-import com.wludy.rolithax.launcher.data.resources.ResourceCatalog
 import com.wludy.rolithax.launcher.data.resources.ResourceFilter
 import com.wludy.rolithax.launcher.data.resources.ResourceIssue
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.data.resources.ResourceRepository
 import com.wludy.rolithax.launcher.data.resources.ResourceResolution
-import com.wludy.rolithax.launcher.data.resources.ResourceResolver
-import com.wludy.rolithax.launcher.data.resources.ResourceVersion
 import com.wludy.rolithax.launcher.data.resources.resourceSearchLoaders
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,16 +83,6 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
     private val repository: ResourceRepository = container.resourceRepository
     private val installer = LocalResourceInstaller()
     private val filter = MutableStateFlow(ResourceFilter(type = "mod", serverOnly = true, providerId = ALL_PROVIDERS_ID))
-    private val resolver = ResourceResolver(object : ResourceCatalog {
-        override suspend fun project(providerId: String, projectId: String): ResourceProject? =
-            repository.loadProject(providerId, projectId)
-
-        override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
-            repository.versionsFor(project, filter)
-
-        override suspend fun projectIdForVersion(providerId: String, versionId: String): String? =
-            repository.projectIdForVersion(providerId, versionId)
-    })
     private var searchJob: Job? = null
     private var installJob: Job? = null
     private var resolveJob: Job? = null
@@ -543,6 +533,11 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             },
         )
         val task = daemon.installResources(request).getOrThrow()
+        if (!currentCoroutineContext().isActive) {
+            // 取消发生在“创建任务”请求尚未返回的窗口：拿到 taskId 后补发取消，避免服务端继续安装。
+            runCatching { daemon.cancelResourceInstall(task.id) }
+            currentCoroutineContext().ensureActive()
+        }
         remoteInstall = daemon to task.id
         var result = task
         var polls = 0

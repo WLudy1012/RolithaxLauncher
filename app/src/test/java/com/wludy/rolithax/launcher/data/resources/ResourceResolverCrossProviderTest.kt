@@ -32,12 +32,13 @@ class ResourceResolverCrossProviderTest {
         id: String,
         dependencies: List<ResourceDependency> = emptyList(),
         fileName: String = "$id.jar",
+        loaders: List<String> = listOf("fabric"),
     ) = ResourceVersion(
         id = id,
         name = id,
         number = id,
         gameVersions = listOf("1.21.1"),
-        loaders = listOf("fabric"),
+        loaders = loaders,
         files = listOf(ResourceFile(fileName, "https://cdn.modrinth.com/data/x/$fileName", "sha512:" + "a".repeat(128), 10, true)),
         dependencies = dependencies,
         serverCompatible = true,
@@ -57,6 +58,25 @@ class ResourceResolverCrossProviderTest {
     ) : ResourceCatalog {
         override suspend fun project(providerId: String, projectId: String): ResourceProject? =
             projects["$providerId:$projectId"]
+
+        override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
+            versions["$providerId:${project.id}"].orEmpty()
+
+        override suspend fun projectIdForVersion(providerId: String, versionId: String): String? = null
+    }
+
+    private class HintCatalog(
+        private val projects: Map<String, ResourceProject>,
+        private val versions: Map<String, List<ResourceVersion>>,
+    ) : ResourceCatalog {
+        override suspend fun project(providerId: String, projectId: String): ResourceProject? =
+            projects["$providerId:$projectId"]
+
+        override suspend fun project(providerId: String, projectId: String, typeHint: String?): ResourceProject? {
+            val project = projects["$providerId:$projectId"] ?: return null
+            val hint = typeHint?.takeIf { it == "mod" || it == "plugin" } ?: return project
+            return if (project.type == "mod") project.copy(type = hint) else project
+        }
 
         override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
             versions["$providerId:${project.id}"].orEmpty()
@@ -107,5 +127,26 @@ class ResourceResolverCrossProviderTest {
         assertTrue(result.entries.isEmpty())
         assertTrue(result.blocked)
         assertTrue(result.issues.any { it.message.contains("不兼容") && it.message.contains("App") && it.message.contains("Sodium") })
+    }
+
+    @Test
+    fun pluginDependencyWithBothLoaderKindsUsesParentTypeHintAndStaysPlugin(): Unit = runBlocking {
+        val app = project("a", "modrinth", "app", "App", type = "plugin")
+            .copy(loaders = listOf("paper"), gameVersions = listOf("1.21.1"))
+        val dep = project("P1OZGk5p", "modrinth", "viaversion", "ViaVersion", type = "mod")
+            .copy(loaders = listOf("fabric", "paper"), gameVersions = listOf("1.21.1"))
+        val catalog = HintCatalog(
+            projects = mapOf("modrinth:a" to app, "modrinth:P1OZGk5p" to dep),
+            versions = mapOf(
+                "modrinth:a" to listOf(
+                    version("a1", listOf(ResourceDependency("P1OZGk5p", null, "required")), loaders = listOf("paper")),
+                ),
+                "modrinth:P1OZGk5p" to listOf(version("d1", loaders = listOf("paper"))),
+            ),
+        )
+        val result = ResourceResolver(catalog).resolve(listOf(entry(app, "modrinth")), "1.21.1", "paper")
+        assertTrue(result.issues.toString(), !result.blocked)
+        assertEquals(listOf("a", "P1OZGk5p"), result.entries.map { it.project.id })
+        assertEquals("plugin", result.entries.first { it.project.id == "P1OZGk5p" }.project.type)
     }
 }

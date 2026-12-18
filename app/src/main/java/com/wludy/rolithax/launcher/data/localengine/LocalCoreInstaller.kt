@@ -12,7 +12,7 @@ import java.io.File
  * 下载到**实例目录并统一命名 `server.jar`**（同 daemon 约定），
  * 随后由 [ServerFiles] 补全实例其余文件（eula / server.properties / 名单 / 元数据）。
  */
-class LocalCoreInstaller(
+internal class LocalCoreInstaller(
     private val repository: InstanceRepository,
     /** 生产固定为 MSLAPI 下载域名；仅允许单测显式传 null 使用本地 MockWebServer。 */
     private val allowedHosts: Set<String>? = CORE_DOWNLOAD_HOSTS,

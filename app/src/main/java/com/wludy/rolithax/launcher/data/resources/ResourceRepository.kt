@@ -35,6 +35,9 @@ class ResourceRepository(
         override suspend fun project(providerId: String, projectId: String): ResourceProject? =
             loadProject(providerId, projectId)
 
+        override suspend fun project(providerId: String, projectId: String, typeHint: String?): ResourceProject? =
+            loadProject(providerId, projectId, typeHint)
+
         override suspend fun versions(providerId: String, project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> =
             versionsFor(project, filter.copy(providerId = providerId))
 
@@ -78,8 +81,8 @@ class ResourceRepository(
         null
     }
 
-    suspend fun loadProject(providerId: String, projectId: String): ResourceProject? =
-        providerFor(providerId).project(projectId)
+    suspend fun loadProject(providerId: String, projectId: String, typeHint: String? = null): ResourceProject? =
+        providerFor(providerId).project(projectId, typeHint)
 
     suspend fun versionsFor(project: ResourceProject, filter: ResourceFilter): List<ResourceVersion> {
         val providerId = project.providerId?.takeIf(String::isNotBlank) ?: filter.providerId
