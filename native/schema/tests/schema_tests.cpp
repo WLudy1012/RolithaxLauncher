@@ -87,7 +87,8 @@ void yaml(uint64_t id) {
     call(id, {{"op", "inspect"}, {"source", bad}}, false);
     call(id, {{"op", "reset"}});
     require(call(id, {{"op", "command"}, {"actionId", "radius"}, {"arguments", {{"radius", "1"}}}, {"expectedRevision", rev}}).is_null(), "Reset invalidates confirmation");
-    require(call(id, {{"op", "snapshot"}})["stale"] == false, "Reset clears stale");
+    const auto resetSnapshot = call(id, {{"op", "snapshot"}});
+    require(resetSnapshot["stale"] == false && resetSnapshot["values"]["progress"] == "0", "Reset restores initial without replaying history");
     auto numeric = source;
     std::string rules = "initial:\n  progress: \"0\"\n  chunks: \"0\"\nrules:\n";
     for (int i = 0; i < 128; ++i) rules += "  rule-" + std::to_string(i) + ":\n    prefix: \"X\"\n    field: \"progress\"\n    capture: \"percent\"\n";
