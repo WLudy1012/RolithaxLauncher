@@ -25,6 +25,7 @@ public sealed partial class MainWindow
         public string Draft { get; set; } = "";
         public string Filter { get; set; } = "";
         public bool Follow { get; set; } = true;
+        public double ScrollOffset { get; set; }
         public int SelectionStart { get; set; }
         public int SelectionLength { get; set; }
         public bool EulaRequired { get; set; }
@@ -44,7 +45,9 @@ public sealed partial class MainWindow
     private ConsoleRun? consoleRun;
     private Task consoleStop = Task.CompletedTask;
     private bool polling;
-    private TextBox? consoleOutput;
+    private ScrollViewer? consoleOutputScroll;
+    private TextBlock? consoleOutput;
+    private TextBlock? consolePlaceholder;
     private TextBlock? consoleStatus;
     private Button? consoleSend;
     private Button? consoleEula;
@@ -78,7 +81,9 @@ public sealed partial class MainWindow
 
     private void ResetConsoleViews()
     {
+        consoleOutputScroll = null;
         consoleOutput = null;
+        consolePlaceholder = null;
         consoleStatus = null;
         consoleSend = null;
         consoleEula = null;
@@ -375,28 +380,64 @@ public sealed partial class MainWindow
             })));
         }
         panel.Children.Add(AdaptivePair(heading, toolbar, 690));
-        consoleOutput = new TextBox
+        // 只读日志使用可选择的 TextBlock + ScrollViewer：TextBox 在大段日志下每次重排/选择开销很高，
+        // 且未聚焦时 Select(end) 不会把视口滚动到最新行，导致“跟随输出”实际锁定失败、输入命令卡顿。
+        consoleOutput = new TextBlock
         {
-            Style = Resource<Style>("RolithaxTerminalOutputStyle"),
-            IsReadOnly = true,
-            AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 14,
+            IsTextSelectionEnabled = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed,
+        };
+        consolePlaceholder = new TextBlock
+        {
+            Text = "等待日志输出…",
+            TextWrapping = TextWrapping.Wrap,
+            Style = Resource<Style>("RolithaxSecondaryTextStyle"),
+        };
+        var outputGrid = new Grid();
+        outputGrid.Children.Add(consoleOutput);
+        outputGrid.Children.Add(consolePlaceholder);
+        consoleOutputScroll = new ScrollViewer
+        {
+            Content = outputGrid,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Enabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(14),
+        };
+        AutomationProperties.SetName(consoleOutputScroll, "控制台日志");
+        var scroll = consoleOutputScroll;
+        scroll.ViewChanged += (_, _) =>
+        {
+            // 始终记录当前视口位置：跟随状态下锁定在底部，用户取消跟随后从当前位置继续锁定。
+            run.ScrollOffset = scroll.VerticalOffset;
+        };
+        scroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, args) =>
+        {
+            // 用户在跟随状态下向上翻看历史：自动解除跟随并停在其停下的位置，而不是下一批日志把它拉回底部。
+            if (run.Follow && args.GetCurrentPoint(scroll).Properties.MouseWheelDelta < 0 && scroll.ScrollableHeight > 0)
+            {
+                run.Follow = false;
+                follow.IsChecked = false;
+            }
+        }), true);
+        scroll.SizeChanged += (_, _) =>
+        {
+            if (run.Follow)
+                scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+        };
+        var outputSurface = new Border
+        {
+            Style = Resource<Style>("RolithaxWorkspaceSurfaceStyle"),
+            Child = scroll,
             VerticalAlignment = VerticalAlignment.Stretch,
         };
-        AutomationProperties.SetName(consoleOutput, "控制台日志");
-        var output = consoleOutput;
-        output.SelectionChanged += (_, _) =>
-        {
-            if (!run.Follow)
-            {
-                run.SelectionStart = output.SelectionStart;
-                run.SelectionLength = output.SelectionLength;
-            }
-        };
-        ScrollViewer.SetVerticalScrollBarVisibility(consoleOutput, ScrollBarVisibility.Auto);
-        Grid.SetRow(consoleOutput, 1);
-        panel.Children.Add(consoleOutput);
+        Grid.SetRow(outputSurface, 1);
+        panel.Children.Add(outputSurface);
         search.TextChanged += (_, _) => { run.Filter = search.Text; UpdateLog(run); };
         follow.Checked += (_, _) => { run.Follow = true; UpdateLog(run); };
         follow.Unchecked += (_, _) => run.Follow = false;
@@ -475,21 +516,35 @@ public sealed partial class MainWindow
 
     private void UpdateLog(ConsoleRun run)
     {
-        if (consoleOutput is null || !IsCurrentConsole(run))
+        if (consoleOutput is null || consoleOutputScroll is null || !IsCurrentConsole(run))
             return;
-        var offset = run.SelectionStart;
-        var length = run.SelectionLength;
-        consoleOutput.PlaceholderText = run.Filter.Length == 0 ? "等待日志输出…" : "没有匹配的日志";
+        var emptyText = run.Filter.Length == 0 ? "等待日志输出…" : "没有匹配的日志";
         var text = string.Join(Environment.NewLine, run.Lines.Where(line =>
             run.Filter.Length == 0 || line.Contains(run.Filter, StringComparison.OrdinalIgnoreCase)));
         if (consoleOutput.Text != text)
             consoleOutput.Text = text;
+        consoleOutput.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (consolePlaceholder is { } placeholder)
+        {
+            placeholder.Text = emptyText;
+            placeholder.Visibility = text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (run.Follow)
-            consoleOutput.Select(consoleOutput.Text.Length, 0);
+        {
+            // 先让新文本完成布局，再滚动到 ScrollableHeight；仅调用 Select/选择末尾不会滚动未聚焦的日志控件。
+            consoleOutputScroll.UpdateLayout();
+            consoleOutputScroll.ChangeView(null, consoleOutputScroll.ScrollableHeight, null, true);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (IsCurrentConsole(run) && run.Follow && consoleOutputScroll is { } current)
+                    current.ChangeView(null, current.ScrollableHeight, null, true);
+            });
+        }
         else
         {
-            var start = Math.Min(offset, consoleOutput.Text.Length);
-            consoleOutput.Select(start, Math.Min(length, consoleOutput.Text.Length - start));
+            // 锁定查看历史时，追加新日志不能让视口跳回顶部/底部；恢复到用户停下时的滚动位置。
+            consoleOutputScroll.UpdateLayout();
+            consoleOutputScroll.ChangeView(null, Math.Min(run.ScrollOffset, consoleOutputScroll.ScrollableHeight), null, true);
         }
     }
 
@@ -510,6 +565,7 @@ public sealed partial class MainWindow
                     afterPanelRevision = run.Panel?.Revision ?? -1, limit = 128 });
             if (!IsCurrentConsole(run))
                 return;
+            var wasConnected = run.Connected;
             run.Connected = result.Flag("connected");
             run.ConnectionError = result.Field("error").StringValue();
             run.EulaRequired = result.Flag("eulaRequired");
@@ -529,7 +585,8 @@ public sealed partial class MainWindow
             if (lines.Length > 0)
                 UpdateLog(run);
             ApplyConsolePanel(run, result.Field("panel"));
-            RefreshConsoleStatus(run);
+            // ApplyConsolePanel 已在快照变化时刷新绑定；只有连接状态变化才需要再刷新一次按钮可用态。
+            RefreshConsoleStatus(run, refreshPanel: wasConnected != run.Connected);
         }
         catch (Exception)
         {
@@ -545,7 +602,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void RefreshConsoleStatus(ConsoleRun run)
+    private void RefreshConsoleStatus(ConsoleRun run, bool refreshPanel = true)
     {
         if (consoleStatus is { } status)
             status.Text = ConsoleConnectionStatus(run);
@@ -553,7 +610,7 @@ public sealed partial class MainWindow
             send.IsEnabled = run.Connected;
         if (consoleEula is { } eula)
             eula.Visibility = run.EulaRequired && !run.EulaAcknowledged ? Visibility.Visible : Visibility.Collapsed;
-        consolePluginView?.Refresh();
+        if (refreshPanel) consolePluginView?.Refresh();
     }
 
     private async Task PollAsync()

@@ -188,6 +188,21 @@ fun ConsoleScreen(
         val source = library.source(install)
         val imported = withContext(Dispatchers.IO) { inspectConsolePlugin(source) }
         checks = container.checkSchema(ref, imported.preflight)
+        val current = library.state.value.bindings[ref.catalogKey]
+        if (current != null && current.digest == install.digest) {
+            // 同一实例已绑定此插件版本：沿用已保存的授权直接加载，不再重复弹出授权清单。
+            // 需要调整授权时先切回内置面板（解除旧绑定）再重新启用。
+            if (checks.any { it.status == "incompatible" }) {
+                transferError(IllegalStateException("${imported.title} 与实例版本不兼容，已暂停加载"))
+                return
+            }
+            if (viewModel.loadPanel(source, current.grants)) {
+                activeInstall = install
+                activeBinding = current
+                viewModel.applySchemaResult("preflight", checks.payload(), viewModel.panel.value.snapshot.packageRevision)
+            }
+            return
+        }
         pendingInstall = install
         pendingImport = imported
         showPanel = true

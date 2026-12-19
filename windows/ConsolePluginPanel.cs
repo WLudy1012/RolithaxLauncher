@@ -154,12 +154,13 @@ public sealed partial class MainWindow
             Collect(node);
 
         var content = new StackPanel { Spacing = 8 };
-        long? displayedRevision = null;
-        view.Bindings.Add(snapshot =>
+        string? builtSignature = null;
+        ConsolePanelSnapshot? latest = null;
+        void Rebuild(ConsolePanelSnapshot snapshot)
         {
-            if (displayedRevision == snapshot.Revision)
-                return;
-            displayedRevision = snapshot.Revision;
+            var signature = string.Join("\u001e", snapshot.Evidence.Select(pair => pair.Key + "\u001f" + pair.Value));
+            if (signature == builtSignature) return;
+            builtSignature = signature;
             content.Children.Clear();
             if (snapshot.Evidence.Count == 0)
                 content.Children.Add(Secondary("暂无匹配的控制台日志。"));
@@ -170,14 +171,27 @@ public sealed partial class MainWindow
                 evidence.FontFamily = new FontFamily("Cascadia Mono, Consolas");
                 content.Children.Add(CompactStack(Text(labels.GetValueOrDefault(field, field), "BodyStrongTextBlockStyle"), evidence));
             }
+        }
+        Expander? expander = null;
+        view.Bindings.Add(snapshot =>
+        {
+            latest = snapshot;
+            // 折叠时不重建日志依据 UI：任务型面板的进度日志会持续改变 revision/evidence，
+            // 未展开也重建大量 TextBlock 会拖慢控制台输入与滚动；展开时再按最新快照构建。
+            if (expander?.IsExpanded == true) Rebuild(snapshot);
         });
-        return new Expander
+        expander = new Expander
         {
             Header = "日志依据",
             Content = content,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
+        expander.Expanding += (_, _) =>
+        {
+            if (latest is { } snapshot) Rebuild(snapshot);
+        };
+        return expander;
     }
 
     private UIElement BuildPanelNode(ConsoleRun run, ConsolePluginView view, ConsolePanelNode node, long revision)
@@ -416,11 +430,20 @@ public sealed partial class MainWindow
     private async Task EnableInstalledSchemaAsync(ConsoleRun run, SchemaInstallation installation)
     {
         if (!IsCurrentConsole(run)) return;
+        var current = schemaLibrary.Binding(run.Node.Connection.Id, run.SchemaBindingKey);
+        // 同一连接/实例已绑定同一插件版本：复用上次保存的授权，不再重复弹出“授权并启用”。
+        // 需要修改授权时先在 Schema 插件栏切回内置面板（会解除旧绑定），再重新选择该插件。
+        if (current is { } saved && saved.Installation.Metadata.Id == installation.Metadata.Id &&
+            saved.Installation.Digest == installation.Digest)
+        {
+            if (run.ImportedPanel && run.SchemaPackage?.Metadata.Id == installation.Metadata.Id) return;
+            await RestoreSchemaBindingAsync(run, interactive: false);
+            return;
+        }
         var package = await Task.Run(() => schemaLibrary.Load(installation));
         var checks = await CheckSchemaAsync(run, package, offerCommands: true);
         if (!IsCurrentConsole(run) || !await ConfirmSchemaChecksAsync(checks) || !IsCurrentConsole(run)) return;
         var permissions = new Dictionary<string, CheckBox>();
-        var current = schemaLibrary.Binding(run.Node.Connection.Id, run.SchemaBindingKey);
         var previousGrants = current?.Installation.Digest == installation.Digest ? current.Value.Binding.Grants : [];
         var content = Stack(Text($"{package.Metadata.Name} · {package.Metadata.Version}", "BodyStrongTextBlockStyle"),
             Secondary("插件可根据当前实例日志绘制界面。每项操作都需要单独授权。"));
@@ -436,7 +459,8 @@ public sealed partial class MainWindow
         if (permissions.Count == 0) content.Children.Add(Secondary("此插件无需操作权限。"));
         if (!await ConfirmAsync("授权并启用", new ScrollViewer { Content = content, MaxHeight = 395 }, "启用") ||
             !IsCurrentConsole(run)) return;
-        var grants = permissions.Where(permission => permission.Value.IsChecked == true).Select(permission => permission.Key).ToArray();
+        var grants = permissions.Where(permission => permission.Value.IsChecked == true).Select(permission => permission.Key)
+            .Distinct(StringComparer.Ordinal).ToArray();
         await LoadSchemaAsync(run, package, grants, checks);
         if (!IsCurrentConsole(run)) return;
         await Task.Run(() => schemaLibrary.Bind(run.Node.Connection.Id, run.SchemaBindingKey, installation, grants));
@@ -444,6 +468,8 @@ public sealed partial class MainWindow
 
         void AddGrant(string action, string title, string kind)
         {
+            // 插件可同时声明命令与动作；同 ID 只展示一项授权，避免重复勾选与字典重复键。
+            if (permissions.ContainsKey(action)) return;
             var grant = new CheckBox
             {
                 IsChecked = previousGrants.Contains(action),
