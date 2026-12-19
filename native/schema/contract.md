@@ -1,35 +1,53 @@
-# Rolithax Schema 1–3
+# Rolithax Schema 1–3 native runtime
 
-Native library: `rolithax_schema`; CLI: `rolithax-schema`. CLI reads one JSON request per stdin line and writes one JSON response per stdout line, retaining one session until EOF. No diagnostic output is written to stdout.
+本文件只定义原生库/CLI 的 ABI、JSON 协议与运行时事实。插件作者规则（manifest 字段、XML 控件、YAML/Lua、命令/参数、资产与动作）以 [Rolithax Schema SDK 格式规范](https://github.com/WLudy1012/rolithax-console-sdk/blob/main/spec/format.md) 为唯一规范；SDK 的 `check`/`validate`、`replay` 与宿主使用同一个 C++ 引擎。
 
-C ABI: `uint64_t rolithax_schema_create()`, `void rolithax_schema_destroy(uint64_t)`, `char* rolithax_schema_request(uint64_t, const char*)`, `void rolithax_schema_free(char*)`. Returned strings are UTF-8. Responses are `{ "ok": true, "data": ... }` or `{ "ok": false, "error": { "file": "...", "line": 1, "message": "..." } }`.
+## C ABI 与 CLI
 
-Requests use root fields: `op`, `source`, `allowedCommands`, `text`, `actionId`, `arguments`, `expectedRevision`. Operations: `inspect` (source → metadata), `reload` (source + allowedCommands → snapshot), `log` (text → changed boolean), `snapshot`, `command` (actionId + arguments + expectedRevision → string/null), `reset`, `gap`, `restore`. `inspect` returns `id`, `version`, `server`, `title`, `nodes`, `initial`, `commands` (action ID → command template), `engine`, `sdkVersion`.
+Native library: `rolithax_schema`; CLI: `rolithax-schema`. CLI 从 stdin 逐行读取 JSON 请求，并逐行向 stdout 输出 JSON 响应；一个进程持有同一个会话直到 EOF。stdout 不写诊断信息。
 
-Source is `{manifest: "JSON text", ui: "XML text", rules: "YAML text", lua: "Lua source text"}`. Missing rules/lua default empty. Schema 1 manifests and their rules remain supported. Schema 2 manifest requires `id`, `version`, `sdkVersion: 2`, `server`, `engine: "yaml" | "lua"`; optional `name`, `description`, `compatibility` object. IDs, semantic versions and server symbols retain v1 constraints. Manifest <= 16 KiB; XML/YAML <= 64 KiB each; Lua <= 128 KiB.
+C ABI：`uint64_t rolithax_schema_create()`、`void rolithax_schema_destroy(uint64_t)`、`char* rolithax_schema_request(uint64_t, const char*)`、`void rolithax_schema_free(char*)`。返回字符串为 UTF-8。响应为 `{"ok":true,"data":...}` 或 `{"ok":false,"error":{"file":"...","line":1,"message":"..."}}`。单个请求在 C ABI 侧上限 512 KiB；同一会话的请求串行处理，销毁会话不会中断已在执行的请求。
 
-UI retains `panel`, `section`, `text`, `status`, `list`, `field`, `button`, and adds `row` (container), `metric`, `progress`, `badge` (require field), `divider` (no field). All controls have id/label. Optional Schema 2 attributes: `description`, `tone`, `unit`, `placeholder`. No HTML, external entities, scripts or arbitrary attributes. Maximum 128 nodes and depth 8. `progress` values are decimal percentages 0–100; renderer clamps untrusted display values. Snapshot node extensions are nullable strings; existing children/field/action stay unchanged.
+## 请求与操作
 
-YAML remains a bounded two-space mapping subset with double-quoted scalar values. Sections: `initial`, `rules`, `commands`. Rules retain prefix/suffix/contains, field, operation set/append, and value/capture. Schema 2 additionally supports captures `number` (first signed decimal from matched middle) and `percent` (first decimal followed by `%`). Numeric captures scan linearly and reject values longer than 32 bytes. No arbitrary regular expressions.
+请求为 JSON 对象，按 `op` 分派。可用根字段：
 
-Schema 2 command text may contain multiple fixed words and `{input}` placeholders, <= 256 bytes. Declare placeholders with `inputs: "target:player,group:token,radius:integer"`; supported validators: player (Java username), token (1–128 ASCII alphanumeric or `_ . : / + -`), integer (optional minus and <= 10 digits), number (optional minus, decimal, <= 32 bytes). Every declared input needs an XML field. Inputs cannot contain whitespace, quotes, CR/LF or shell separators. All arguments must match exactly; commands are returned only after explicit action grant and matching package revision. Schema 1 retains its original command-name/optional-player constraints.
+`op`、`source`、`allowedCommands`、`text`、`lines`、`actionId`、`arguments`、`expectedRevision`、`eventType`、`result`。
 
-Lua returns a table: `{ initial = { field = "value" }, commands = { action = { text = "lp info" } }, on_log = function(line, state) return { field = "new value" } end }`. Commands use the same `text` and optional `inputs` strings as YAML. `state` is a copy; only the returned update table changes state. Update keys must exist in initial; values must be UTF-8 strings <= 512 bytes, except newline-separated lists <= 8192 bytes. Lua never dispatches commands. Standard math/table/string/utf8 libraries are restricted; no os/io/package/debug, load/loadfile/dofile/require, coroutine or bytecode. Each call is instruction and memory limited; errors preserve the last snapshot and revoke no existing package during failed reload. Plugins are source `.lua` inside prebuilt ZIPs, not executable DLLs or Lua bytecode.
+`source` 为 `{manifest, ui, rules, lua}`；`rules`/`lua` 缺省为空。操作全集：
 
-All engines strip common Minecraft log envelopes and SGR colors before matching, reject control characters, and keep bounded evidence/history. Data cannot authorize actions. A gap marks the snapshot stale. Reload validates and replays before swapping, and increments packageRevision to invalidate stale confirmations.
+| `op` | 请求关键字段 | 返回 |
+| --- | --- | --- |
+| `version` | — | `minSdk`、`maxSdk`、`runtimeVersion`、`maxLogBatch`、`features` |
+| `inspect` | `source` | manifest/布局元数据（见下）；不安装、不保留状态 |
+| `reload` | `source`、可选 `allowedCommands` | 校验并回放历史后替换插件，返回 `snapshot` |
+| `log` | `text` | 是否改变状态的布尔值；>8192 B 触发 `gap` |
+| `logs` | `lines`（字符串数组，≤128） | 改变状态的行数 |
+| `snapshot` | — | `revision`、`packageRevision`、`pluginId`、`title`、`stale`、`nodes`、`values`、`evidence` |
+| `command` | `actionId`、可选 `arguments`、可选 `expectedRevision` | 匹配授权、参数与 revision 时返回命令字符串，否则 `null` |
+| `prepareAction` | `actionId`、`expectedRevision`、可选空 `arguments` | 授权且 revision 匹配时返回动作描述对象，否则 `null` |
+| `event` | `expectedRevision`、`eventType`（`preflight`/`action`）、`result` | 是否改变状态；仅 SDK 3 Lua 插件接受 |
+| `gap` | — | 标记 stale，返回是否首次标记 |
+| `reset` | — | 用同一包/授权重建会话并重放历史；递增 `packageRevision` |
+| `restore` | — | 恢复内置 Paper 面板（全部命令授权） |
 
-Lua 5.5.1 sandbox limits are 4 MiB allocated script memory, 100,000 work units and a 25 ms deadline per load/callback. VM instructions and estimated C library work consume the same budget; the VM hook checks every 100 instructions and allocations also check the deadline. `pcall`, `xpcall`, `collectgarbage`, `print`, `warn`, metatable access and `string.dump/pack/packsize/unpack` are unavailable. Pattern functions permit at most 8 KiB input, a 256-byte pattern and one quantifier; quantified patterns must begin with `^`. `gmatch` permits no quantifiers because Lua does not treat its `^` as an anchor. Balanced/frontier/backreference patterns are rejected. `string.find(..., true)` performs plain matching. Table operations are limited to 8192 elements, including explicit move/unpack ranges. These bounds also cover C library work that instruction hooks cannot interrupt. Use string slicing or small simple matches for log parsing. Host allocation of a bounded state copy has a 256 KiB reserve outside the script budget. Lua diagnostic filenames are `business.lua`.
+`inspect` 返回 `id`、`version`、`server`、`title`、`nodes`、`initial`、`commands`（动作 ID → 命令模板）、`engine`、`sdkVersion`；SDK 3 另包含 `name`、`description`、`authors`、`license`、`homepage`、`icon`、`compatibility`（若有）、`assets`、`actions`、`preflight`。`inspect` 不拒绝保留 ID `rolithax.paper`；`reload` 会拒绝。
 
-## Schema 3
+## 权限与版本语义
 
-`version` reports `minSdk` and `maxSdk`. Runtime 0.1.0 also advertises `maxLogBatch: 128` and features `yaml.exclude` and `yaml.boolean`. Send `{"op":"logs","lines":["first","second"]}` to ingest a batch in order. The result counts lines that changed the session. Invalid array shapes are rejected before ingestion. The 512 KiB request limit still applies. Older engines accept one `log` request at a time. Schema 3 keeps the same C ABI and JSON source fields. Binary assets never enter the native request, Lua state, or renderer-provided arguments.
+- `reload.allowedCommands` 同时接受命令与 `actions` ID，SDK 1/2 最多 128 项，SDK 3 最多 256 项；`restore` 是唯一自动授予全部命令的入口。未知授权 ID 拒绝。
+- `command` 的 `expectedRevision` 在协议层可省略（兼容旧客户端，`null` 同样视为省略），此时不做 revision 校验；0.1.0 宿主/客户端**必须始终发送**当前 `packageRevision`，`prepareAction` 与 `event` 必须携带且精确匹配。`reload`/`reset` 递增 `packageRevision`，旧确认因此失效。
+- `prepareAction` 的 `arguments` 只能是缺省或 `{}`；`command.arguments` 必须为字符串值对象（≤128 项），参数集合必须与命令声明的 `inputs` 完全一致。`command` 只解析控制台命令，`prepareAction` 只解析 `actions`。
+- `event` 仅在 SDK 3 且 `engine: lua` 时可用；`result` 为 JSON 对象，序列化后 ≤16 KiB、≤256 个值、嵌套深度 ≤6、键 ≤128 B。它只更新已声明字段，不授予权限或派发动作。
 
-`plugin.json` requires `name`, `description`, `authors` (1–16 strings), `license`, HTTPS `homepage`, and `icon` referencing a declared image asset. `assets` is an array of `{ id, mediaType, size, sha256, path }` or `{ id, mediaType, size, sha256, url }`. Package paths are under `assets/`. Allowed MIME types are `image/png`, `image/jpeg`, `image/webp` (8 MiB each), and `video/mp4` (64 MiB each). The assets total and the package are each limited to 128 MiB. Hosts check stream length, type and SHA-256 before install. External HTTPS assets are also downloaded during installation. `inspect` includes metadata, `assets`, `actions` and `preflight` for SDK 3 only.
+## 运行限制与能力
 
-An `<image>` or `<video>` references `asset="id"` and uses `label` as its accessible description. `<tabs>` contains `<tab>` controls. `<expander>` contains a group of controls. `<toggle field="...">` supplies `true` or `false` command input. `<select field="...">` supplies a declared `<option value="..."/>` input. `<tab>` and `<option>` must be direct children of their containers. Every node has a unique `id` and `label`. Renderer nodes add optional `asset` and `value` strings. Console commands can declare a `boolean` validator. Select inputs also check membership in their declared option values.
+- `version` 当前返回 `minSdk: 1`、`maxSdk: 3`、`runtimeVersion: "0.1.0"`、`maxLogBatch: 128`、`features: ["yaml.exclude", "yaml.boolean", "logs.extended-headers"]`。
+- 单行日志 >8192 B 触发 `gap`（不进入状态）；日志历史最多 256 行 / 256 KiB。`gap` 后 `snapshot.stale` 为 true；后续有效日志不会自动清除 stale。
+- 格式与预算事实：SDK 1 manifest 只允许 `id/version/sdkVersion/server` 且 ≤8 KiB；SDK 2/3 manifest ≤16 KiB；SDK 1/2 包与未压缩总量 ≤512 KiB；SDK 3 定义 + 包内资产 ≤128 MiB，ZIP + 外链资产合计 ≤128 MiB。完整控件、规则、动作与媒体规则见 SDK 规范。
+- Lua 5.5.1：脚本内存预算 4 MiB（加载阶段另有 256 KiB 宿主状态副本预留，回调期间不再提供）、100000 个工作单位、25 ms 截止时间，按加载/回调分别计时；违规不提交更新，热替换失败保留旧包与授权。模式、库与沙箱限制见 SDK 规范。
+- 原生运行时不打开文件、不发起网络请求、不启动进程。SDK 3 的媒体、文件动作与宿主机任务由宿主校验/下载/确认；`prepareAction` 只返回声明，不执行。
 
-`actions` maps IDs to `{ kind: "file", operation, root, path? }` or `{ kind: "host-task", taskId }`. File operations are `list`, `read`, `write`, `upload`, `download`, `rename`, `delete`, and `mkdir`. Root aliases are `instance`, `mcdr-config`, `mcdr-plugins`, and `minecraft`. File targets are relative to their alias and cannot contain path traversal. Host tasks refer to an administrator-defined task ID. A button can reference a console command or a typed action. Their ID sets must be disjoint.
+## 兼容范围
 
-`reload.allowedCommands` accepts both kinds of IDs. `prepareAction` takes `actionId`, an exact `expectedRevision`, and an optional empty `arguments` object. It returns the granted descriptor or null. Typed-action targets cannot be overridden by plugin arguments. The host handles any user-supplied file destination or content and confirms each invocation. `command` still resolves console commands only. The native runtime never opens files, sends network requests, or runs commands.
-
-`preflight` is an optional array of `{ kind: "mod" | "minecraftPlugin" | "mcdrPlugin", id, version }`. The host queries versions before enabling a plugin on an instance and compares the observed version to the exact requested string. When metadata returns `unknown`, MSLX can offer an administrator-registered read-only version probe for the current account, instance and target. The host asks the user before submitting the probe confirmation. The host can pass the probe outcome and confirmed-action results to Lua via `event` with `eventType: "preflight" | "action"`, the current `expectedRevision`, and a bounded `result` object. The optional `on_preflight(result, state)` and `on_action(result, state)` return display state updates using the same limits as `on_log`. Events from earlier package revisions are discarded. Event data does not grant capabilities or dispatch any action.
+SDK 1、2、3 的 manifest、布局与引擎行为保持兼容；SDK 2 增加多参数命令与 Lua，SDK 3 增加媒体、组合控件、`actions`/`preflight` 与 Lua 结果回调。SDK 工具链 0.1.0 的 `doctor` 要求目标引擎 `maxSdk >= 3`；只支持旧格式的宿主仍可加载其原生范围内的插件。
