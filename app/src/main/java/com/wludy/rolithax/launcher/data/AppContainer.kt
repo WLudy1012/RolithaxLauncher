@@ -5,12 +5,15 @@ import androidx.room.Room
 import com.wludy.rolithax.launcher.data.localengine.LocalServerManager
 import com.wludy.rolithax.launcher.data.remote.ApiClient
 import com.wludy.rolithax.launcher.data.resources.CurseForgeResourceProvider
+import com.wludy.rolithax.launcher.data.resources.CurseForgeTokenSource
+import com.wludy.rolithax.launcher.data.resources.McimResourceProvider
 import com.wludy.rolithax.launcher.data.resources.ModrinthApiFactory
 import com.wludy.rolithax.launcher.data.resources.ModrinthResourceProvider
 import com.wludy.rolithax.launcher.data.resources.ResourceDatabase
 import com.wludy.rolithax.launcher.data.resources.ResourceRepository
 import com.wludy.rolithax.launcher.data.resources.ResourceTranslatorFactory
 import com.wludy.rolithax.launcher.data.resources.UnifiedResourceProvider
+import com.wludy.rolithax.launcher.data.resources.fetchCurseForgePublicToken
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -52,18 +55,31 @@ class AppContainer(context: Context) {
     val resourceRepository by lazy {
         val mslApi = ApiClient.buildMslServerCoreApi()
         val translator = ResourceTranslatorFactory.create()
+        // 镜像 API 只创建一个 OkHttp 实例：同一缓存目录不能被两个 Cache 并发持有。
+        val modrinthMirrorApi = ModrinthApiFactory.createMirror(appContext)
         val modrinth = ModrinthResourceProvider(
             ModrinthApiFactory.create(appContext),
-            ModrinthApiFactory.createMirror(appContext),
+            modrinthMirrorApi,
             translator,
         )
-        val curseforge = CurseForgeResourceProvider.create(settingsStore::readCurseForgeApiKey, mslApi)
+        // 正式 CurseForge 与 MCIM 镜像共用一份公共令牌缓存（同一 MSLAPI 接口，12h 复用）。
+        val curseForgeTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(mslApi) })
+        val curseforge = CurseForgeResourceProvider.create(
+            settingsStore::readCurseForgeApiKey,
+            mslApi,
+            translator,
+            curseForgeTokens,
+        )
+        val mcim = McimResourceProvider.create(appContext, mslApi, translator, curseForgeTokens, modrinthMirrorApi)
+        // “全部来源”只聚合 canonical 的 Modrinth + CurseForge（两者内部已含 MCIM 镜像回退）；
+        // MCIM 仅作为独立来源可选，避免与桌面/共享端语义不一致及重复请求镜像。
         ResourceRepository(
             resourceDatabase,
             listOf(
                 UnifiedResourceProvider(listOf(modrinth, curseforge)),
                 modrinth,
                 curseforge,
+                mcim,
             ),
             mslApi,
         )

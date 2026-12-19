@@ -685,6 +685,100 @@ class CurseForgeResourceProviderTest {
         }
     }
 
+    @Test
+    fun mirrorOnlyModeUsesPublicTokenMirrorOnlyAndNeverReadsUserKey() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(json(searchBody("Mirror only")))
+            var userKeyReads = 0
+            val provider = CurseForgeResourceProvider(
+                api = cluster.officialApi,
+                mirrorApi = cluster.mirrorApi,
+                readUserKey = {
+                    userKeyReads++
+                    USER_KEY
+                },
+                publicTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(cluster.mslApi) }),
+                mirrorOnly = true,
+            )
+            val page = provider.search(ResourceFilter("mod"), 20, 0, null)
+            assertEquals("Mirror only", page.projects.single().summary)
+            val request = cluster.mirror.takeRequest()
+            assertEquals("/curseforge/v1/mods/search", request.requestUrl?.encodedPath)
+            assertEquals(listOf(PUBLIC_TOKEN), request.headers.values("x-api-key"))
+            assertFalse(request.headers.values("x-api-key").contains(USER_KEY))
+            assertEquals(1, cluster.msl.requestCount)
+            assertEquals(0, cluster.official.requestCount)
+            assertEquals(0, userKeyReads)
+        }
+    }
+
+    @Test
+    fun mirrorOnlyModeFailureDoesNotFallBackToOfficialOrLeakToken() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(MockResponse().setResponseCode(503))
+            val provider = CurseForgeResourceProvider(
+                api = cluster.officialApi,
+                mirrorApi = cluster.mirrorApi,
+                readUserKey = { error("mirror-only 不得读取用户 Key") },
+                publicTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(cluster.mslApi) }),
+                mirrorOnly = true,
+            )
+            val error = runCatching { provider.search(ResourceFilter("mod"), 20, 0, null) }.exceptionOrNull()
+            val message = requireNotNull(error).message.orEmpty()
+            assertTrue(message, message.contains("CurseForge 镜像暂时不可用（HTTP 503）"))
+            assertFalse(message, message.contains(PUBLIC_TOKEN))
+            assertFalse(message, message.contains(PUBLIC_TOKEN_BASE64))
+            assertEquals(0, cluster.official.requestCount)
+            assertEquals(1, cluster.mirror.requestCount)
+        }
+    }
+
+    @Test
+    fun mirrorOnlyModeInvalidatesTokenAfterUnauthorizedAndRefreshesNextRequest() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(MockResponse().setResponseCode(401))
+            cluster.mirror.enqueue(json(searchBody("After refresh")))
+            val provider = CurseForgeResourceProvider(
+                api = cluster.officialApi,
+                mirrorApi = cluster.mirrorApi,
+                publicTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(cluster.mslApi) }),
+                mirrorOnly = true,
+            )
+            val first = runCatching { provider.search(ResourceFilter("mod"), 20, 0, null) }.exceptionOrNull()
+            assertTrue(first?.message.orEmpty(), first?.message.orEmpty().contains("HTTP 401"))
+            val page = provider.search(ResourceFilter("mod"), 20, 0, null)
+            assertEquals("After refresh", page.projects.single().summary)
+            assertEquals(2, cluster.msl.requestCount)
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(0, cluster.official.requestCount)
+        }
+    }
+
+    @Test
+    fun mirrorOnlyProjectDescription404DegradesToNullWithoutOfficialFallback() = runBlocking {
+        Cluster().use { cluster ->
+            cluster.msl.enqueue(tokenResponse())
+            cluster.mirror.enqueue(json(projectBody()))
+            cluster.mirror.enqueue(MockResponse().setResponseCode(404))
+            val provider = CurseForgeResourceProvider(
+                api = cluster.officialApi,
+                mirrorApi = cluster.mirrorApi,
+                readUserKey = { error("mirror-only 不得读取用户 Key") },
+                publicTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(cluster.mslApi) }),
+                mirrorOnly = true,
+            )
+            val project = requireNotNull(provider.project("31"))
+            assertEquals("Example mod", project.name)
+            assertNull(project.description)
+            assertEquals(2, cluster.mirror.requestCount)
+            assertEquals(0, cluster.official.requestCount)
+        }
+    }
+
 }
 
 private fun json(body: String): MockResponse = MockResponse()

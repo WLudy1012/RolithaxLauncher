@@ -17,27 +17,46 @@ import kotlinx.serialization.json.put
 
 /**
  * Modrinth 来源：官方 v3 优先，失败回退 MCIM v2 镜像（字段向下兼容，返回后本地过滤）。
+ * `mcim` 国内来源只调用 [searchMirror]，不访问官方 API，也不回退官方。
  */
 internal class ModrinthV2Remote(private val client: HttpClient, private val json: Json) {
     suspend fun search(type: String, query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> {
-        val facets = buildModrinthSearchFacets(type, gameVersion, loader)
-        val params = listOf(
-            "query" to query,
-            "limit" to limit.toString(),
-            "offset" to "0",
-            "facets" to facets,
-        )
-        return withFallback { base, routeLabel ->
-            val body = client.resourceGetJson(
-                url = base + "search",
-                json = json,
-                routeLabel = routeLabel,
-                query = params,
-                reasonForStatus = ::modrinthHttpReason,
-            ) as? JsonObject ?: throw ResourceClientException("${routeLabel}响应格式无效")
-            body.objects("hits").mapNotNull { hit ->
-                parseModrinthProject(hit, fallbackType = type, includeDescription = false)?.takeIf { it.id.isNotBlank() }
-            }
+        val params = searchParams(type, query, gameVersion, loader, limit)
+        return withFallback { base, routeLabel -> searchAt(base, routeLabel, type, params) }
+    }
+
+    /** 仅走 MCIM Modrinth v2 镜像搜索；失败直接抛出，不回退官方 API。 */
+    suspend fun searchMirror(type: String, query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
+        searchAt(MODRINTH_MIRROR_BASE, MCIM_MODRINTH_ROUTE_LABEL, type, searchParams(type, query, gameVersion, loader, limit))
+
+    private fun searchParams(
+        type: String,
+        query: String,
+        gameVersion: String,
+        loader: String,
+        limit: Int,
+    ): List<Pair<String, String>> = listOf(
+        "query" to query,
+        "limit" to limit.toString(),
+        "offset" to "0",
+        "facets" to buildModrinthSearchFacets(type, gameVersion, loader),
+    )
+
+    private suspend fun searchAt(
+        base: String,
+        routeLabel: String,
+        type: String,
+        params: List<Pair<String, String>>,
+    ): List<ResourceProject> {
+        val body = client.resourceGetJson(
+            url = base + "search",
+            json = json,
+            routeLabel = routeLabel,
+            query = params,
+            reasonForStatus = ::modrinthHttpReason,
+        ) as? JsonObject ?: throw ResourceClientException("${routeLabel}响应格式无效")
+        return body.objects("hits").mapNotNull { hit ->
+            parseModrinthProject(hit, fallbackType = type, includeDescription = false)?.takeIf { it.id.isNotBlank() }
         }
     }
 

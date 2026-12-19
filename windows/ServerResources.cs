@@ -123,7 +123,7 @@ public sealed partial class MainWindow
         });
         type.Header = "类型";
         AutomationProperties.SetName(type, "资源类型");
-        var provider = Choices(["全部来源", "Modrinth", "CurseForge"], ResourceProviderOption(criteria.ProviderId));
+        var provider = Choices(["全部来源", "Modrinth", "CurseForge", "MCIM 国内镜像"], ResourceProviderOption(criteria.ProviderId));
         provider.Header = "来源";
         AutomationProperties.SetName(provider, "资源来源");
         var version = new TextBox { Header = "Minecraft 版本", PlaceholderText = "例如 1.21.1", Text = criteria.GameVersion };
@@ -177,7 +177,7 @@ public sealed partial class MainWindow
         return Card(Section("资源中心",
             Secondary($"跨 Modrinth 与 CurseForge 搜索并安装到 {server.Name}。先查看详情加入安装清单，再自动解析兼容版本与必需依赖。"),
             warning, form, Actions(searchButton, restoreButton),
-            Secondary("“全部来源”会并行查询 Modrinth 与 CurseForge；CurseForge 目前仅支持模组。目标版本与加载器默认从实例核心识别，也可手动修改。")));
+        Secondary("“全部来源”会并行查询 Modrinth 与 CurseForge；CurseForge 目前仅支持模组。“MCIM 国内镜像”只走国内镜像接口搜索（Modrinth 支持模组/插件/整合包/数据包，CurseForge 仅模组），结果仍按 Modrinth/CurseForge 归源并复用同一详情、解析与安装链路。目标版本与加载器默认从实例核心识别，也可手动修改。")));
     }
 
     private UIElement ResourceResultsView(Node node, Server server, ResourceState state)
@@ -863,6 +863,7 @@ public sealed partial class MainWindow
     {
         "modrinth" => "Modrinth",
         "curseforge" => "CurseForge",
+        "mcim" => "MCIM 国内镜像",
         "all" => "全部来源",
         "" => "未知来源",
         _ => providerId.Trim(),
@@ -872,6 +873,7 @@ public sealed partial class MainWindow
     {
         "modrinth" => "Modrinth",
         "curseforge" => "CurseForge",
+        "mcim" => "MCIM 国内镜像",
         _ => "全部来源",
     };
 
@@ -879,6 +881,7 @@ public sealed partial class MainWindow
     {
         "modrinth" => "Modrinth",
         "curseforge" => "CurseForge",
+        "mcim" => "MCIM 国内镜像",
         _ => "全部来源",
     };
 
@@ -886,6 +889,7 @@ public sealed partial class MainWindow
     {
         1 => "modrinth",
         2 => "curseforge",
+        3 => "mcim",
         _ => "all",
     };
 

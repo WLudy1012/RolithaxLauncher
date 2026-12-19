@@ -39,6 +39,7 @@ internal class CurseForgeResourceProvider(
     private val readUserKey: suspend () -> String? = { null },
     private val publicTokens: CurseForgeTokenSource? = null,
     private val translator: ResourceTranslator = NoopResourceTranslator,
+    private val mirrorOnly: Boolean = false,
 ) : ResourceProvider {
     /** 兼容旧构造：只使用官方 API 与用户 Key。 */
     constructor(api: CurseForgeApi, readApiKey: suspend () -> String?) : this(
@@ -153,6 +154,7 @@ internal class CurseForgeResourceProvider(
         notFoundIsFinal: Boolean = true,
         block: suspend (CurseForgeApi, String, Route) -> T,
     ): T {
+        if (mirrorOnly) return requestMirrorOnly(notFoundIsFinal, block)
         val userKey = readUserKey()?.trim()?.takeIf(String::isNotEmpty)
         val failures = mutableListOf<String>()
         var sawNotFound = false
@@ -207,6 +209,31 @@ internal class CurseForgeResourceProvider(
         throw IllegalStateException(failures.joinToString("；"))
     }
 
+    /**
+     * 仅走 MCIM CurseForge 镜像：只使用 MSLAPI 公共令牌，不读取用户 Key、不请求官方 API。
+     * 供 `mcim` 来源搜索使用；官方 + 镜像的默认路由仍由 [requestWithFallback] 处理。
+     */
+    private suspend fun <T> requestMirrorOnly(
+        notFoundIsFinal: Boolean,
+        block: suspend (CurseForgeApi, String, Route) -> T,
+    ): T {
+        val mirror = mirrorApi ?: throw IllegalStateException("CurseForge 镜像不可用：缺少镜像接口配置")
+        val tokenSource = publicTokens ?: throw IllegalStateException("CurseForge 镜像不可用：缺少 MSLAPI 公共令牌")
+        val publicToken = tokenSource.token()
+        return try {
+            block(mirror, publicToken, Route.MIRROR)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: CurseForgeNotFound) {
+            if (notFoundIsFinal) throw error
+            throw CurseForgeAllRoutesNotFound(listOf(describeFailure(Route.MIRROR, error)))
+        } catch (error: Throwable) {
+            val status = (error as? CurseForgeHttpException)?.status
+            if (status == 401 || status == 403) tokenSource.invalidate(publicToken)
+            throw IllegalStateException(describeFailure(Route.MIRROR, error))
+        }
+    }
+
     companion object {
         /**
          * 生产入口：无用户 Key 时走 MCIM 镜像 + MSLAPI 公共令牌，失败回退官方；有用户 Key 时优先官方。
@@ -216,14 +243,35 @@ internal class CurseForgeResourceProvider(
             readUserKey: suspend () -> String?,
             mslApi: MslServerCoreApi,
             translator: ResourceTranslator = ResourceTranslatorFactory.create(),
+            tokenSource: CurseForgeTokenSource? = null,
         ): CurseForgeResourceProvider {
             val client = apiClient()
             return CurseForgeResourceProvider(
                 api = buildApi(client, OFFICIAL_API_BASE),
                 mirrorApi = buildApi(client, MIRROR_API_BASE),
                 readUserKey = readUserKey,
-                publicTokens = CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(mslApi) }),
+                publicTokens = tokenSource ?: CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(mslApi) }),
                 translator = translator,
+            )
+        }
+
+        /**
+         * 仅使用 MCIM CurseForge 镜像与 MSLAPI 公共令牌（不读取用户 Key、不请求官方 API）。
+         * 搜索结果项目的 providerId 仍为规范化后的 `curseforge`，详情/版本/安装复用既有链路。
+         */
+        fun createMirrorOnly(
+            mslApi: MslServerCoreApi,
+            translator: ResourceTranslator = ResourceTranslatorFactory.create(),
+            tokenSource: CurseForgeTokenSource? = null,
+        ): CurseForgeResourceProvider {
+            val client = apiClient()
+            val mirror = buildApi(client, MIRROR_API_BASE)
+            return CurseForgeResourceProvider(
+                api = mirror,
+                mirrorApi = mirror,
+                publicTokens = tokenSource ?: CurseForgeTokenSource(fetchRaw = { fetchCurseForgePublicToken(mslApi) }),
+                translator = translator,
+                mirrorOnly = true,
             )
         }
 

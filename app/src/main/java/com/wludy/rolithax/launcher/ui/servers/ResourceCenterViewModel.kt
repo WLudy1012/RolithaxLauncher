@@ -13,7 +13,6 @@ import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
 import com.wludy.rolithax.launcher.data.model.ResourceInstallBatchRequest
 import com.wludy.rolithax.launcher.data.model.ResourceInstallItemRequest
 import com.wludy.rolithax.launcher.data.resources.ALL_PROVIDERS_ID
-import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
 import com.wludy.rolithax.launcher.data.resources.LocalResourceInstaller
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceFilter
@@ -70,7 +69,10 @@ data class ResourceCenterUiState(
 ) {
     val browseGameVersion: String get() = browseFilters?.gameVersion ?: gameVersion
     val browseLoader: String get() = (browseFilters?.loader ?: loader)
-        .takeIf { (providerId != CURSEFORGE_PROVIDER_ID || browseGameVersion.isNotBlank()) && resourceSearchLoaders(category, it).isNotEmpty() }
+        .takeIf {
+            (!providerRequiresGameVersionForLoader(providerId) || browseGameVersion.isNotBlank()) &&
+                resourceSearchLoaders(category, it).isNotEmpty()
+        }
         .orEmpty()
     val blocked: Boolean get() = issues.any { it.severity == ResourceIssue.Severity.BLOCKING }
     val autoAdded: List<ResourceCartEntry> get() {
@@ -110,7 +112,7 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
         if (providerId == _state.value.providerId) return
         closeDetail()
         _state.update {
-            val category = if (providerId == CURSEFORGE_PROVIDER_ID) "mod" else it.category
+            val category = normalizeCategoryForProvider(providerId, it.category)
             it.copy(providerId = providerId, category = category)
         }
         updateFilter()
@@ -128,7 +130,10 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun setCategory(type: String) {
-        _state.update { it.copy(category = type) }
+        _state.update {
+            val category = normalizeCategoryForProvider(it.providerId, type)
+            it.copy(category = category)
+        }
         updateFilter()
     }
 
@@ -579,7 +584,7 @@ class ResourceCenterViewModel(application: Application) : AndroidViewModel(appli
             query = state.query.trim(),
             gameVersion = state.browseGameVersion,
             loader = state.browseLoader,
-            serverOnly = state.serverOnly && state.providerId != CURSEFORGE_PROVIDER_ID,
+            serverOnly = state.serverOnly && providerSupportsServerOnlyFilter(state.providerId),
             providerId = state.providerId,
         )
     }

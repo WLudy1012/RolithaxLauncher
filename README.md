@@ -64,7 +64,7 @@ Windows 工作区参考 MSLX 的管理页面层级，用 WinUI 3 独立实现。
 
 **创建与资源中心**
 - 创建向导覆盖基本信息、服务端核心、Java 环境、资源配置与确认，支持在线核心库、远程下载、本地上传和整合包。
-- 资源中心整合 Modrinth（模组、插件、整合包、数据包）与 CurseForge（模组），支持 Android（本机/远端）、Windows 与 Linux 远端实例（远端 CurseForge 需 Rolithax Daemon 插件 v1.4.0+），默认“全部来源”并行检索并按 slug 去重。Modrinth API 官方优先、失败回退 MCIM 镜像；CurseForge 由 MSLAPI 公共令牌经 MCIM 镜像优先并回退官方；下载统一优先 MCIM/MSLMC 镜像再回退原始 CDN，逐候选校验主机、摘要与长度。
+- 资源中心整合 Modrinth（模组、插件、整合包、数据包）与 CurseForge（模组），支持 Android（本机/远端）、Windows 与 Linux 远端实例（远端 CurseForge 需 Rolithax Daemon 插件 v1.4.0+），默认“全部来源”并行检索并按 slug 去重；另有独立来源「MCIM 国内镜像」，搜索只走 MCIM 接口（Modrinth v2 镜像支持模组/插件/整合包/数据包，CurseForge v1 镜像仅模组），结果归源到 Modrinth/CurseForge 并复用同一详情、解析与安装链路。Modrinth API 官方优先、失败回退 MCIM 镜像；CurseForge 由 MSLAPI 公共令牌经 MCIM 镜像优先并回退官方；下载统一优先 MCIM/MSLMC 镜像再回退原始 CDN，逐候选校验主机、摘要与长度。
 - 点击资源进入详情页查看介绍；无需手动选版本。Android、Windows 与 Linux 共用同一套自动解析规则：统一安装时自动解析兼容版本、递归补齐必需依赖、检测不兼容与文件名冲突并回溯决策，无法解决时停止并说明原因。 [资源中心说明](develop/agent/resource-center.md)
 
 **本机开服**
