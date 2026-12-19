@@ -28,7 +28,7 @@ C ABI：`uint64_t rolithax_schema_create()`、`void rolithax_schema_destroy(uint
 | `prepareAction` | `actionId`、`expectedRevision`、可选空 `arguments` | 授权且 revision 匹配时返回动作描述对象，否则 `null` |
 | `event` | `expectedRevision`、`eventType`（`preflight`/`action`）、`result` | 是否改变状态；仅 SDK 3 Lua 插件接受 |
 | `gap` | — | 标记 stale，返回是否首次标记 |
-| `reset` | — | 用同一包/授权重建会话并重放历史；递增 `packageRevision` |
+| `reset` | — | 用同一包/授权重建会话，清空日志历史并恢复 initial/非 stale（**不**重放历史）；递增 `packageRevision` |
 | `restore` | — | 恢复内置 Paper 面板（全部命令授权） |
 
 `inspect` 返回 `id`、`version`、`server`、`title`、`nodes`、`initial`、`commands`（动作 ID → 命令模板）、`engine`、`sdkVersion`；SDK 3 另包含 `name`、`description`、`authors`、`license`、`homepage`、`icon`、`compatibility`（若有）、`assets`、`actions`、`preflight`。`inspect` 不拒绝保留 ID `rolithax.paper`；`reload` 会拒绝。
@@ -44,7 +44,7 @@ C ABI：`uint64_t rolithax_schema_create()`、`void rolithax_schema_destroy(uint
 
 - `version` 当前返回 `minSdk: 1`、`maxSdk: 3`、`runtimeVersion: "0.1.0"`、`maxLogBatch: 128`、`features: ["yaml.exclude", "yaml.boolean", "logs.extended-headers"]`。
 - 单行日志 >8192 B 触发 `gap`（不进入状态）；日志历史最多 256 行 / 256 KiB。`gap` 后 `snapshot.stale` 为 true；后续有效日志不会自动清除 stale。
-- 格式与预算事实：SDK 1 manifest 只允许 `id/version/sdkVersion/server` 且 ≤8 KiB；SDK 2/3 manifest ≤16 KiB；SDK 1/2 包与未压缩总量 ≤512 KiB；SDK 3 定义 + 包内资产 ≤128 MiB，ZIP + 外链资产合计 ≤128 MiB。完整控件、规则、动作与媒体规则见 SDK 规范。
+- 格式与预算事实：SDK 1 manifest 只允许 `id/version/sdkVersion/server` 且 ≤8 KiB；SDK 2/3 manifest ≤16 KiB；SDK 1/2 包与未压缩总量 ≤512 KiB；SDK 3 定义 + 全部声明资产（含外链 `size`）≤128 MiB、生成/下载的 ZIP ≤128 MiB、安装时 ZIP + 外链资产下载 ≤128 MiB。完整控件、规则、动作与媒体规则见 SDK 规范。
 - Lua 5.5.1：脚本内存预算 4 MiB（加载阶段另有 256 KiB 宿主状态副本预留，回调期间不再提供）、100000 个工作单位、25 ms 截止时间，按加载/回调分别计时；违规不提交更新，热替换失败保留旧包与授权。模式、库与沙箱限制见 SDK 规范。
 - 原生运行时不打开文件、不发起网络请求、不启动进程。SDK 3 的媒体、文件动作与宿主机任务由宿主校验/下载/确认；`prepareAction` 只返回声明，不执行。
 
