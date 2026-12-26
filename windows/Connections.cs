@@ -9,6 +9,29 @@ namespace Rolithax.Windows;
 
 public sealed partial class MainWindow
 {
+    private async Task LoadConnectionsAsync()
+    {
+        savedAvailable = false;
+        try
+        {
+            saved = await Task.Run(ConnectionStore.Load);
+            savedAvailable = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Security.Cryptography.CryptographicException or JsonException or InvalidDataException)
+        {
+            throw new DaemonException("无法读取已保存的连接，可以在连接管理中重试。");
+        }
+        finally
+        {
+            if (!closed) Render();
+        }
+    }
+
+    private StackPanel ConnectionReadFailure() =>
+        Stack(Secondary("无法读取已保存的连接。请检查文件权限和当前 Windows 账户。原配置已保留。"),
+            Button("重新读取", () => RunAsync(LoadConnectionsAsync)));
+
     private void ShowConnections(StackPanel body)
     {
         var firstConnection = nodes.Count == 0 && saved.Count == 0 && savedAvailable;
@@ -45,7 +68,7 @@ public sealed partial class MainWindow
 
         var stored = Section($"已保存 · {saved.Count}");
         if (saved.Count > 0 || !savedAvailable) body.Children.Add(Card(stored));
-        if (!savedAvailable) stored.Children.Add(Secondary("无法读取连接配置。"));
+        if (!savedAvailable) stored.Children.Add(ConnectionReadFailure());
         foreach (var connection in saved)
         {
             var connect = Button("连接", () => RunAsync(async () =>
@@ -70,7 +93,10 @@ public sealed partial class MainWindow
     private static (string Key, string Name) ProviderFor(DaemonConnection connection) =>
         ConnectionProviders.FirstOrDefault(provider => provider.Key == connection.Kind, ConnectionProviders[0]);
 
-    private static string ConnectionProviderName(DaemonConnection connection) => ProviderFor(connection).Name;
+    private static string ConnectionProviderName(DaemonConnection connection) =>
+        ProviderFor(connection).Name + (connection.AllowSelfSigned ? " · 未验证证书" :
+            connection.Address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            connection.Address.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) ? " · 明文" : "");
 
     private static Image ProviderIcon(string key, double size)
     {
@@ -227,6 +253,9 @@ public sealed partial class MainWindow
                 : "跳过证书验证后无法确认 Daemon 身份。请确认地址与网络可信。"), "继续连接")) return;
 
         var apiKey = key.Password.Trim();
+        if (previous?.NeedsCredentialReview(normalized, apiKey) == true &&
+            !await ConfirmAsync("确认向新地址发送凭据",
+                Secondary($"将把原连接的凭据发送到 {normalized.AbsoluteUri}。请确认这是同一台服务器的可信地址。"), "使用原凭据")) return;
         if (payload is not null)
         {
             var draft = new DaemonConnection(Guid.Empty, "", normalized.AbsoluteUri, "", plainHttp, insecureTls);
@@ -235,8 +264,7 @@ public sealed partial class MainWindow
             if (protocol.ValueKind != JsonValueKind.Undefined && protocol.LongValue() != 1)
                 throw new DaemonException("配对协议与当前客户端不兼容，请更新 Rolithax 插件和客户端。");
             var target = NormalizeAddress(reply.Field("daemonUrl").StringValue(normalized.AbsoluteUri), allowHttp.IsChecked == true);
-            if (!string.Equals(normalized.GetLeftPart(UriPartial.Authority), target.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(normalized.AbsolutePath.TrimEnd('/'), target.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal))
+            if (!DaemonConnection.SameEndpoint(normalized, target))
                 throw new DaemonException("配对返回了不同的地址，请在 Daemon 上重新生成配对码。");
             apiKey = reply.Field("apiKey").StringValue();
             if (apiKey.Length == 0) throw new DaemonException("配对成功响应缺少 API Key，请重新生成配对码。");

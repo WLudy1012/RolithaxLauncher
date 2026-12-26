@@ -3,15 +3,21 @@ package com.wludy.rolithax.launcher.desktop
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Timer
+import kotlin.concurrent.schedule
 import java.time.Duration
 
 /**
@@ -64,10 +70,10 @@ object DesktopUpdater {
 
     private fun fetchRelease(endpoint: String, accept: String): Update? {
         val response = sendAllowed(URI(endpoint), Duration.ofSeconds(12), accept, metadata = true)
-        return response.body().use { input ->
-            if (response.statusCode() != 200) return@use null
+        return response.body().withDeadline(12_000) { input ->
+            if (response.statusCode() != 200) return@withDeadline null
             val bytes = input.readNBytes(MAX_METADATA_BYTES + 1)
-            if (bytes.size > MAX_METADATA_BYTES) return@use null
+            if (bytes.size > MAX_METADATA_BYTES) return@withDeadline null
             parseRelease(bytes.decodeToString(), LINUX_ASSET)
         }
     }
@@ -119,42 +125,42 @@ object DesktopUpdater {
         return numeric.takeIf { it.matches(Regex("\\d+(\\.\\d+){1,3}")) } ?: "0.0.0"
     }
 
+    private fun JsonObject.field(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
+
     /** 从 GitHub/CNB 的 Release JSON 提取 Linux 归档；字段缺失或预发布时返回 null。 */
     fun parseRelease(jsonText: String, assetName: String = LINUX_ASSET): Update? {
         val root = runCatching { json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
-        if (root["draft"]?.jsonPrimitive?.content == "true") return null
-        if (root["prerelease"]?.jsonPrimitive?.content == "true") return null
-        val tag = root["tag_name"]?.jsonPrimitive?.content ?: return null
+        if (root.field("draft") == "true") return null
+        if (root.field("prerelease") == "true") return null
+        val tag = root.field("tag_name") ?: return null
         if (!tag.matches(Regex("[A-Za-z0-9][A-Za-z0-9.+-]*"))) return null
         val version = stableVersion(tag) ?: return null
-        val notes = root["body"]?.jsonPrimitive?.content.orEmpty()
+        val notes = root.field("body").orEmpty()
         val assets = root["assets"] as? JsonArray ?: return null
-        val asset = assets.firstOrNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.content == assetName } as? JsonObject
+        val asset = assets.firstOrNull { (it as? JsonObject)?.field("name") == assetName } as? JsonObject
             ?: return null
-        val url = asset["browser_download_url"]?.jsonPrimitive?.content
-            ?: asset["path"]?.jsonPrimitive?.content?.let { "https://cnb.cool$it" }
+        val url = asset.field("browser_download_url")?.takeIf(String::isNotBlank)
+            ?: asset.field("path")?.takeIf { it.startsWith("/") }?.let { "https://cnb.cool$it" }
             ?: return null
-        if (!url.startsWith("https://")) return null
-        val hash = normalizeHash(asset["digest"]?.jsonPrimitive?.content)
-            ?: normalizeHash(asset["hash_value"]?.jsonPrimitive?.content)
+        if (!isTrustedUpdateUri(runCatching { URI(url) }.getOrNull() ?: return null)) return null
+        val hash = normalizeHash(asset.field("digest"))
+            ?: normalizeHash(asset.field("hash_value"))
             ?: hashFromNotes(notes, assetName)
             ?: return null
-        val size = asset["size"]?.jsonPrimitive?.content?.toLongOrNull()
-            ?: asset["sizeInByte"]?.jsonPrimitive?.content?.toLongOrNull()
+        val size = asset.field("size")?.toLongOrNull()
+            ?: asset.field("sizeInByte")?.toLongOrNull()
             ?: 0L
+        if (size !in 0..MAX_BYTES) return null
         return Update(tag, version, notes, url, hash, size)
     }
 
     fun stableVersion(tag: String): String? {
-        val value = tag.trim().removePrefix("v").removePrefix("V")
-        if (value.isEmpty() || !value.first().isDigit()) return null
-        val dash = value.indexOf('-')
-        if (dash > 0) {
-            // Linux 稳定渠道不处理 Beta；-Force 只影响提示，不改变版本号
-            if (!value.substring(dash + 1).equals("Force", ignoreCase = true)) return null
-            return value.substring(0, dash)
-        }
-        return value
+        val value = tag.trim().replaceFirst(Regex("^[vV]"), "")
+        val numeric = value.substringBefore('-')
+        if ('-' in value && !value.substringAfter('-').equals("Force", ignoreCase = true)) return null
+        val parts = numeric.split('.')
+        if (parts.size !in 2..4 || parts.any { it.toIntOrNull() == null || it.any { char -> char !in '0'..'9' } }) return null
+        return numeric
     }
 
     fun isNewerVersion(candidate: String, current: String): Boolean {
@@ -172,7 +178,7 @@ object DesktopUpdater {
 
     private fun normalizeHash(value: String?): String? {
         val hash = value?.trim()?.removePrefix("sha256:") ?: return null
-        return hash.takeIf { it.length == 64 && it.all { char -> char.isDigit() || char.lowercaseChar() in 'a'..'f' } }
+        return hash.takeIf { it.length == 64 && it.all { char -> char in '0'..'9' || char.lowercaseChar() in 'a'..'f' } }
             ?.lowercase()
     }
 
@@ -187,49 +193,68 @@ object DesktopUpdater {
         val uri = runCatching { URI(update.url) }.getOrNull()
             ?: throw IllegalStateException("更新地址无效")
         if (!isTrustedUpdateUri(uri)) throw IllegalStateException("更新地址不受信任")
-        val response = sendAllowed(uri, Duration.ofMinutes(10))
-        if (response.statusCode() != 200) {
-            response.body().close()
-            throw IllegalStateException("更新下载失败：HTTP ${response.statusCode()}")
-        }
         val home = System.getProperty("user.home")
         val directory = File(home, "Downloads").takeIf { it.isDirectory } ?: File(home)
-        val target = File(directory, "RolithaxLauncher-${update.tag}-Linux.tar.gz")
-        val partial = File(directory, "${target.name}.part")
-        partial.delete()
-        val digest = MessageDigest.getInstance("SHA-256")
+        val response = sendAllowed(uri, Duration.ofMinutes(10))
+        return response.body().withDeadline(600_000) { input ->
+            check(response.statusCode() == 200) { "更新下载失败（HTTP ${response.statusCode()}）" }
+            val length = response.headers().firstValueAsLong("Content-Length").orElse(-1L)
+            check(length <= MAX_BYTES && (length < 0 || update.size == 0L || length == update.size)) { "更新归档大小异常" }
+            storeVerified(update, input, directory, onProgress)
+        }
+    }
+
+    private fun <T> InputStream.withDeadline(timeoutMs: Long, read: (InputStream) -> T): T = use { input ->
+        val timer = Timer("rolithax-update-timeout", true)
         try {
-            response.body().use { input ->
-                partial.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        done += read
-                        if (done > MAX_BYTES) throw IllegalStateException("更新归档大小异常")
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        if (update.size > 0) onProgress((done.toFloat() / update.size).coerceIn(0f, 1f))
+            timer.schedule(timeoutMs) { runCatching { input.close() } }
+            read(input)
+        } finally {
+            timer.cancel()
+        }
+    }
+
+    internal fun storeVerified(
+        update: Update,
+        input: InputStream,
+        directory: File,
+        onProgress: (Float) -> Unit = {},
+    ): File {
+        require(stableVersion(update.tag) == update.version && update.size in 0..MAX_BYTES) { "更新信息无效" }
+        val target = File(directory, "RolithaxLauncher-${update.tag}-Linux.tar.gz")
+        val digest = MessageDigest.getInstance("SHA-256")
+        val partial = Files.createTempFile(directory.toPath(), ".rolithax-update-", ".part")
+        try {
+            var done = 0L
+            var lastProgress = 0f
+            Files.newOutputStream(partial).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    done += read
+                    check(done <= MAX_BYTES && (update.size == 0L || done <= update.size)) { "更新归档大小异常" }
+                    output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    if (done < update.size && done.toFloat() / update.size - lastProgress >= 0.005f) {
+                        lastProgress = done.toFloat() / update.size
+                        onProgress(lastProgress)
                     }
-                    if (update.size > 0 && done != update.size) throw IllegalStateException("下载内容不完整")
                 }
             }
+            check(done > 0 && (update.size == 0L || done == update.size)) { "下载内容不完整" }
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actual.equals(update.sha256, ignoreCase = true)) {
-                throw IllegalStateException("更新归档 SHA-256 校验失败")
+            check(actual.equals(update.sha256, ignoreCase = true)) { "更新归档 SHA-256 校验失败" }
+            check(!target.isDirectory) { "同名目录已存在" }
+            try {
+                Files.move(partial, target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(partial, target.toPath())
             }
-            if (!partial.renameTo(target)) {
-                target.delete()
-                if (!partial.renameTo(target)) throw IllegalStateException("无法保存更新归档")
-            }
+            onProgress(1f)
             return target
-        } catch (error: Throwable) {
-            partial.delete()
-            throw error
         } finally {
-            // 读取完成或中途失败都要关闭响应体，避免连接泄漏。
-            runCatching { response.body().close() }
+            Files.deleteIfExists(partial)
         }
     }
 }
