@@ -41,6 +41,28 @@ export interface ConsoleEvents {
   closed: (message: string) => void;
 }
 
+const LOG_LINES = 250;
+
+export class ConsoleHistory {
+  private lines: string[] = [];
+  private next: number = 0;
+
+  append(line: string): void {
+    this.lines[this.next] = line.substring(0, 2048);
+    this.next = (this.next + 1) % LOG_LINES;
+  }
+
+  text(): string {
+    if (this.lines.length < LOG_LINES || this.next === 0) return this.lines.join('\n');
+    return this.lines.slice(this.next).concat(this.lines.slice(0, this.next)).join('\n');
+  }
+
+  clear(): void {
+    this.lines = [];
+    this.next = 0;
+  }
+}
+
 export class DaemonConsole {
   private readonly transport: DaemonTransport;
   private path: string = '';
@@ -70,6 +92,7 @@ export class DaemonConsole {
       this.path = HUB_PATH + '?id=' + encodeURIComponent(token);
       this.activeId = id;
       const initial = await this.transport.request(this.path, 'GET', undefined, 'text/plain', 10000);
+      if (this.closed) return;
       if (initial.status !== 200 || initial.content) throw new Error('控制台连接失败');
       await this.post('{"protocol":"json","version":1}' + SEPARATOR);
       let handshake = true;
@@ -114,6 +137,7 @@ export class DaemonConsole {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.ready = false;
     this.pending = '';
     const path = this.path;
     this.path = '';

@@ -24,6 +24,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: 配置 Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: 验证控制台与文件下载
+        run: node --test harmony/tests/daemon.test.mjs
+
       - name: 配置 JDK 21
         uses: actions/setup-java@v6
         with:

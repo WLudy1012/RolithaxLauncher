@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { DaemonClient, FileItem, InstanceInfo, InstanceSummary, MAX_EDIT_BYTES, normalizeAddress,
   UPLOAD_CHUNK_SIZE, validFileName } from '../data/DaemonClient';
-import { ConsoleEvents, DaemonConsole } from '../data/DaemonConsole';
+import { ConsoleEvents, ConsoleHistory, DaemonConsole } from '../data/DaemonConsole';
 import { DaemonProfile, DaemonProfiles } from '../data/DaemonProfiles';
 
 enum WorkspacePage {
@@ -41,7 +41,10 @@ struct Index {
   @State private originalContent: string = '';
   @State private consoleOnline: boolean = false;
   @State private consoleConnecting: boolean = false;
-  @State private consoleLines: string[] = [];
+  @State private consoleText: string = '';
+  private history: ConsoleHistory = new ConsoleHistory();
+  private flushTimer: number = -1;
+  private resumeConsole: boolean = false;
   @State private command: string = '';
   @State private sendingCommand: boolean = false;
   @State private busy: boolean = false;
@@ -64,7 +67,16 @@ struct Index {
 
   onPageHide(): void {
     this.apiKey = '';
-    if (this.panel === WorkspacePage.Console) this.closeConsole();
+    if (this.panel === WorkspacePage.Console && this.console) {
+      const active = this.consoleOnline || this.consoleConnecting;
+      this.closeConsole();
+      this.resumeConsole = active;
+    }
+  }
+
+  onPageShow(): void {
+    if (this.resumeConsole && this.panel === WorkspacePage.Console && !this.console) this.openConsole();
+    this.resumeConsole = false;
   }
 
   onBackPress(): boolean {
@@ -366,25 +378,19 @@ struct Index {
       const context = this.ability();
       const temp = context.cacheDir + '/rolithax-transfer-' + util.generateRandomUUID(true);
       const output = await fileIo.open(temp, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
-      let writing = Promise.resolve();
       let size = 0;
       try {
         try {
           this.notice = '正在下载 ' + file.name + '…';
-          await client.downloadFile(id, path, (buffer: ArrayBuffer): Promise<void> => {
-            writing = writing.then(async (): Promise<void> => {
-              if (current !== this.generation || size + buffer.byteLength > MAX_TRANSFER_BYTES) {
-                throw new Error('下载已中断');
-              }
-              const written = await fileIo.write(output.fd, buffer);
-              if (written !== buffer.byteLength) throw new Error('本地写入未完成');
-              size += written;
-            });
-            return writing;
+          await client.downloadFile(id, path, async (buffer: ArrayBuffer): Promise<void> => {
+            if (current !== this.generation || size + buffer.byteLength > MAX_TRANSFER_BYTES) {
+              throw new Error('下载已中断');
+            }
+            const written = await fileIo.write(output.fd, buffer);
+            if (written !== buffer.byteLength) throw new Error('本地写入未完成');
+            size += written;
           });
-          await writing;
         } finally {
-          try { await writing; } catch (error) {}
           await fileIo.close(output);
         }
         if (current !== this.generation) return;
@@ -433,7 +439,12 @@ struct Index {
       },
       line: (value: string): void => {
         if (this.console !== connection) return;
-        this.consoleLines = [...this.consoleLines.slice(-249), value.substring(0, 2048)];
+        this.history.append(value);
+        if (this.flushTimer !== -1) return;
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = -1;
+          if (this.console === connection) this.consoleText = this.history.text();
+        }, 80);
       },
       closed: (message: string): void => {
         if (this.console !== connection) return;
@@ -445,12 +456,20 @@ struct Index {
     connection.run(id, events);
   }
 
+  private clearConsole(): void {
+    if (this.flushTimer !== -1) clearTimeout(this.flushTimer);
+    this.flushTimer = -1;
+    this.history.clear();
+    this.consoleText = '';
+  }
+
   private closeConsole(): void {
+    this.resumeConsole = false;
     this.console?.close();
     this.console = undefined;
     this.consoleOnline = false;
     this.consoleConnecting = false;
-    this.consoleLines = [];
+    this.clearConsole();
     this.command = '';
     this.sendingCommand = false;
   }
@@ -677,13 +696,13 @@ struct Index {
   private consolePanel() {
     Row({ space: 8 }) {
       Text(this.consoleOnline ? '已连接' : (this.consoleConnecting ? '正在连接…' : '控制台未连接')).layoutWeight(1)
-      Button('清空').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => { this.consoleLines = []; })
+      Button('清空').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => { this.clearConsole(); })
       if (!this.consoleOnline && !this.consoleConnecting) {
         Button('重连').buttonStyle(ButtonStyleMode.NORMAL).onClick(() => { this.openConsole(); })
       }
     }.width('100%')
     Scroll(this.consoleScroller) {
-      Text(this.consoleLines.length ? this.consoleLines.join('\n') : '等待日志…')
+      Text(this.consoleText || '等待日志…')
         .fontFamily('monospace').fontSize(13).width('100%').padding(12).copyOption(CopyOptions.LocalDevice)
     }.align(Alignment.TopStart).layoutWeight(1).width('100%')
       .backgroundColor($r('sys.color.comp_background_secondary')).borderRadius(12)

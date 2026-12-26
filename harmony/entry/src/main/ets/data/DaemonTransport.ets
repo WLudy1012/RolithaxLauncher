@@ -56,20 +56,34 @@ export class DaemonTransport {
   async download(path: string, accept: (buffer: ArrayBuffer) => Promise<void>): Promise<void> {
     const request = this.newRequest(path, 'GET', undefined, '', 300000);
     let failed = false;
-    request.destination = async (buffer: ArrayBuffer): Promise<void> => {
-      if (failed || this.closed) return;
-      try {
-        await accept(buffer);
-      } catch (error) {
-        failed = true;
-        try { this.session.cancel(request); } catch (error) {}
-      }
+    let received = 0;
+    let writing = Promise.resolve();
+    request.destination = (buffer: ArrayBuffer): Promise<void> => {
+      writing = writing.then(async (): Promise<void> => {
+        if (failed || this.closed) return;
+        try {
+          await accept(buffer);
+          received += buffer.byteLength;
+        } catch (error) {
+          failed = true;
+          try { this.session.cancel(request); } catch (error) {}
+        }
+      });
+      return writing;
     };
-    const response = await this.session.fetch(request);
-    const type = response.headers['content-type'];
-    if (failed || this.closed || response.statusCode !== 200 || typeof type !== 'string' ||
-      type.toLowerCase().split(';')[0].trim() !== 'application/octet-stream') {
-      throw new Error('Daemon 返回的文件无效');
+    try {
+      const response = await this.session.fetch(request);
+      await writing;
+      const type = response.headers['content-type'] ?? response.headers['Content-Type'];
+      const length = response.headers['content-length'] ?? response.headers['Content-Length'];
+      const encoding = response.headers['content-encoding'] ?? response.headers['Content-Encoding'];
+      if (failed || this.closed || response.statusCode !== 200 || typeof type !== 'string' ||
+        type.toLowerCase().split(';')[0].trim() !== 'application/octet-stream' ||
+        (length !== undefined && (!encoding || encoding === 'identity') && Number(length) !== received)) {
+        throw new Error('Daemon 返回的文件无效或不完整');
+      }
+    } finally {
+      await writing;
     }
   }
 
