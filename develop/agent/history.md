@@ -35,6 +35,8 @@
 29. **跨来源 pending 依赖去重复核整改**：两个不同来源的根各自声明等价必需依赖（如 Modrinth 根→Modrinth Fabric API，CurseForge 根→CurseForge Fabric API）时，依赖在根全部选定后才分配；`applyRequiredDependency` 现将尚未分配的 pending 目标按 slug/规范化名称身份合并，保留先入队项并合并 requiredBy/同来源固定版本约束，避免重复条目与同名文件名误报冲突。新增两项回归测试覆盖同文件名（同/反根顺序）与不同文件名场景；修复前同文件名场景复现为 BLOCKING“多个资源将写入同一文件：mods/fabric-api.jar”，修复后计划仅保留一个依赖条目。验证 app 243 / shared 84 / desktop 52。
 30. **MCIM 国内镜像独立 provider**：Android、Linux/Windows 资源中心新增可选来源 `mcim`（“MCIM 国内镜像”）；搜索只走 MCIM 的 Modrinth v2 镜像（mod/plugin/modpack/datapack）与 CurseForge v1 镜像（仅 mod，复用 MSLAPI 公共令牌），失败不回退官方搜索；结果 `providerId` 规范化为 `modrinth`/`curseforge`，详情/版本/解析/购物车/安装复用 canonical 链路。`all` 三端仍只聚合 Modrinth+CurseForge（内部已含镜像回退），不额外并入 mcim。修复 Android 镜像 API 双 OkHttp Cache 共用目录（canonical 与 mcim 共享同一镜像 API 实例）。补 shared 7、desktop 4、Android 相关测试；验证 shared 101/101、desktop 56/56、Android 定向 54/54。
 
+31. **项目审计与修复**。Android 增加设置读取重试、按需通知授权、逐地址证书确认和多账号续配选择，协调本机实例操作并保护备份与下载。Windows、Linux 修复更新下载与状态隔离问题。鸿蒙控制台批量刷新，下载落盘后复核。跨仓库测试记录和待验收范围见[审计报告](audit-2026-12.md)。
+
 ## 当前实现依据
 
 - 当前代码使用 `com.wludy.rolithax.launcher` 和系统显示名 `Rolithax Launcher`。

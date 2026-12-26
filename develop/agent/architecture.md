@@ -16,6 +16,12 @@ Repository / Manager
 Daemon / MSLAPI / 本地 JVM / Android 系统
 ```
 
+## Android 启动
+
+`StartupSettings` 在应用作用域中共享首个设置快照。DataStore 读取失败时等待用户重试，已读到的设置保留在内存中，首次读取失败不会进入新用户引导。连接内容解密失败单独由连接管理页处理，见[安全与数据边界](security.md)。
+
+首次使用先显示第三方声明，保存成功后再显示引导。引导完成后才检查更新、展示崩溃报告或打开通知指向的实例。概览的「开服动态」提供通知入口。Android 13 及以上按用户操作请求授权，拒绝后可进入系统设置。参见 [Android 通知运行时权限](https://developer.android.com/develop/ui/compose/notifications/notification-permission)。
+
 ## 多平台迁移边界
 
 - `shared` 的通用源码包含远端 Daemon 协议、SignalR、资源规则和公共模型；Android 与桌面宿主分别注入网络和系统能力。Android 的迁移按接口逐步进行，未迁移的调用仍使用现有 Retrofit 仓库。
@@ -55,7 +61,9 @@ ViewModel 通过 `AndroidViewModel` 获取 Application，再从容器取得仓�
 
 `DaemonRegistry` 为每台 Daemon 保持独立配置和探测状态。默认 Daemon 用于概览的初始选择和新建实例的默认目标。`ServerCatalog` 并行查询本机与各 Daemon，返回已加载实例和按 Daemon 分组的错误。操作按 `ServerRef` 中的来源和实例 ID 寻址，本机命令按目录绑定正在运行的引擎。
 
-新增或编辑 Daemon 时，连接页按主地址、备用地址的顺序验证，验证通过才保存配置。注册表将通过验证的地址作为当前连接，并保留配置中原有的主地址。
+新增或编辑 Daemon 时，连接页按主地址、备用地址的顺序验证，验证通过才保存配置。注册表将通过验证的地址作为当前连接，并保留配置中原有的主地址。Android 的证书确认按连接和 HTTPS 来源保存。重新配对时由用户选择需要更新的账号。
+
+Linux 桌面端切换连接时，`DesktopState.forConnection` 只保留连接列表、系统凭据清理标识和必要的忙碌状态。旧会话的监控、日志、创建进度和资源任务轮询随之取消。控制台分批提交快照，最多保留 1,000 行、合计 2,097,152 个字符，单行超过 16,384 个字符时显示截断提示。
 
 ### 第三方面板
 

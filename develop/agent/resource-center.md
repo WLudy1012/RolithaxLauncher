@@ -43,6 +43,10 @@
 - Android 本机数据包安装目录以实例根目录实际 `server.properties` 的 `level-name` 为准（缺失/空白才回退 `instance.json` 的 levelName，再回退 `world`），应用内 `server.properties` 编辑器改过存档名后也能正确落到 `<level-name>/datapacks/`。
 - 安装：Android 本机由 `LocalResourceInstaller` 流式下载、校验、暂存、提交与失败回滚；远端实例由客户端把解析出的 entries（含 provider）提交给插件，保持 `gameVersion`/`loader` 与解析结果一致。插件端会重新校验版本/依赖、校验摘要与长度，全部通过才提交文件。
 
+### 整合包写入
+
+Android 本机安装与 MSLX 扩展都先核对文件路径、大小和摘要。每个包单独暂存，按 `overrides`、`server-overrides` 顺序叠加，仅替换重名的默认项。保留用户已经存在的配置，安装中断时回滚本次写入，恢复失败时保留可恢复副本。文件布局见 [Modrinth 整合包格式](https://support.modrinth.com/en/articles/8802351-modrinth-modpack-format-mrpack)。
+
 ## 跨平台实现
 
 - **共享核心**：`shared/src/commonMain` 的 `ResourceResolver`（纯 Kotlin 自动解析器，Android 与桌面/Windows 共用）、`ResourceCenterV2Client`（Ktor：Modrinth/CurseForge 搜索与详情、统一去重、翻译、resolve，支持独立 `mcim` 国内镜像搜索）；`ResourceModels` 为公共模型。Android app 复用同一 `ResourceCenterV2Client` 的数据语义（Provider/镜像/Resolver 实现同源移植）。

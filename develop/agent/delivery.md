@@ -19,6 +19,8 @@
 ./gradlew :app:assembleRelease
 ./gradlew :shared:desktopTest :desktop:test
 ./gradlew :desktop:createDistributable
+dotnet run --project windows/tests/UpdateTests -c Release
+node --test harmony/tests/daemon.test.mjs
 git diff --check
 ```
 
