@@ -87,7 +87,7 @@ git diff --check
 - 签名和镜像认证只通过 CI 的受保护配置注入，具体凭据不进入仓库、脚本、文档或日志。
 - CNB tag 构建通过 `pipeline imports` 从私有密钥仓库 `WLudy/Rolithax-secrets` 的 `main/keystore.yml` 读取 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`；该文件须用 `allow_slugs` 授权 `WLudy/RolithaxLauncher`，否则流水线初始化会因资源权限失败。
 - GitHub Actions 使用维护中的 Node 运行时和 Action 版本；缓存只保存可安全复用的依赖，不覆盖 runner 预装且可能无写权限的 Android SDK 目录。
-- Issue 自动评审固定 Copilot CLI 版本，可通过仓库变量 `COPILOT_REVIEW_MODEL` 指定模型。分析作业只读，校验结果后由单独作业添加标签与评论。模型不可用时记录警告。
+- Issue 自动评审已从 GitHub Actions 迁到 QQ 群机器人「洛栗」：`issues.opened` webhook 经 relay 转发到 `github-issue-review` hook，机器人在 `dev` 代码快照上做只读分析，再调用 `issue_review_apply` 写入白名单标签与带 `<!-- rolithax-issue-review -->` 标记的中文评论（已有该标记时跳过）。仓库内不再保留 Issue 评审的 Actions 工作流。
 
 ## 签名配置
 
