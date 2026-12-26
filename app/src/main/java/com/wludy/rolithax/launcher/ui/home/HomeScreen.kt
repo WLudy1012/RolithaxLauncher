@@ -1,5 +1,17 @@
 package com.wludy.rolithax.launcher.ui.home
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,16 +51,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.foundation.clickable
 import com.wludy.rolithax.launcher.data.ServerRef
 import com.wludy.rolithax.launcher.ui.RolithaxCard
 import com.wludy.rolithax.launcher.ui.RolithaxSectionHeader
@@ -220,6 +235,7 @@ fun HomeScreen(
                             onAction = viewModel::clearNotifications,
                         )
                     }
+                    item("notification-access") { ServerNotificationAction() }
                     if (state.notifications.isEmpty()) {
                         item("empty-activity") {
                             Text("暂无启停记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -241,6 +257,52 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ServerNotificationAction() {
+    val context = LocalContext.current
+    val manager = remember(context) { NotificationManagerCompat.from(context) }
+    var enabled by remember { mutableStateOf(manager.areNotificationsEnabled()) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        asked = true
+        enabled = manager.areNotificationsEnabled()
+    }
+    LifecycleResumeEffect(manager) {
+        enabled = manager.areNotificationsEnabled()
+        onPauseOrDispose { }
+    }
+    if (enabled) return
+
+    val canRequest = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !asked &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    TextButton(onClick = {
+        if (canRequest) {
+            request.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openNotificationSettings(context)
+        }
+    }) {
+        Text(if (canRequest) "开启服务器启停通知" else "在系统设置中开启通知")
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            return
+        } catch (_: ActivityNotFoundException) {
+            // 部分系统只提供应用详情页。
+        }
+    }
+    try {
+        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "请在系统设置中允许 Rolithax 发送通知", Toast.LENGTH_LONG).show()
     }
 }
 

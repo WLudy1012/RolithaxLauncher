@@ -1,6 +1,9 @@
 package com.wludy.rolithax.launcher.data
 
 import android.content.Context
+import com.wludy.rolithax.launcher.data.remote.DaemonTls
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -15,6 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -37,6 +43,8 @@ data class DaemonConfig(
     val allowHttp: Boolean = false,
     /** 同一逻辑 Daemon 的备用地址；主地址始终保留在 [baseUrl]。 */
     val endpoints: List<String> = emptyList(),
+    val trustedCertificates: Map<String, String> = emptyMap(),
+    val pairingDeviceId: String? = null,
 )
 
 enum class ThemeMode { DYNAMIC, SEED }
@@ -83,7 +91,7 @@ data class AppSettings(
     val localUseSerialGc: Boolean = true,
     /** 本机开服增强模式：Shizuku 可用时以 shell 权限 exec 真正的 java 子进程（多实例/可重启/跨版本）。 */
     val localUseShizuku: Boolean = false,
-    /** Daemon 配置解析失败（已清理并记日志），设置页据此给出提示。 */
+    /** Daemon 配置暂时无法读取，此时必须保留原记录。 */
     val daemonDecodeFailed: Boolean = false,
 ) {
     val activeDaemon: DaemonConfig?
@@ -92,15 +100,21 @@ data class AppSettings(
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
-class SettingsStore(private val context: Context) {
+class SettingsStore internal constructor(
+    private val store: DataStore<Preferences>,
+    private val filesDir: File,
+    private val encrypt: (String) -> String? = CryptoManager::encrypt,
+    private val decrypt: (String) -> String? = CryptoManager::decrypt,
+) {
+    constructor(context: Context) : this(context.settingsDataStore, context.filesDir)
 
     private val gson = Gson()
     private val mutex = Mutex()
 
     private val migrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    private var corruptCleanupScheduled = false
+    private val retryVersion = MutableStateFlow(0)
+    private var lastDecoded: Pair<String, DecodedDaemons>? = null
 
     @Volatile
     private var legacyMigrationAttemptedFor: Int? = null
@@ -134,11 +148,10 @@ class SettingsStore(private val context: Context) {
         val LOCAL_USE_SHIZUKU = booleanPreferencesKey("local_use_shizuku")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
-        clearLegacyCorruptBackup()
+    val settingsFlow: Flow<AppSettings> = store.data.combine(retryVersion) { prefs, _ ->
+        if (prefs.contains(Keys.DAEMONS_BACKUP)) clearLegacyCorruptBackup()
         val rawDaemons = prefs[Keys.DAEMONS]
         val decoded = rawDaemons?.let(::decodeDaemons)
-        if (decoded?.failed == true) clearCorruptDaemons(rawDaemons)
         AppSettings(
             daemons = decoded?.daemons ?: emptyList(),
             activeDaemonId = prefs[Keys.ACTIVE_DAEMON]?.takeIf { it.isNotBlank() },
@@ -170,9 +183,9 @@ class SettingsStore(private val context: Context) {
             localUseShizuku = prefs[Keys.LOCAL_USE_SHIZUKU] ?: false,
             daemonDecodeFailed = decoded?.failed == true,
         )
-    }
+    }.flowOn(Dispatchers.IO)
 
-    private val curseForgeApiKeyFlow = context.settingsDataStore.data
+    private val curseForgeApiKeyFlow = store.data
         .map { it[Keys.CURSEFORGE_API_KEY] }.distinctUntilChanged()
         .map { it?.takeIf(CryptoManager::isEncrypted)?.let(CryptoManager::decrypt) }
         .flowOn(Dispatchers.IO)
@@ -187,7 +200,7 @@ class SettingsStore(private val context: Context) {
         val encrypted = key.takeUnless(String::isEmpty)?.let {
             withContext(Dispatchers.IO) { CryptoManager.encrypt(it) } ?: error("无法加密 CurseForge API Key")
         }
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             if (encrypted == null) prefs.remove(Keys.CURSEFORGE_API_KEY)
             else prefs[Keys.CURSEFORGE_API_KEY] = encrypted
         }
@@ -196,11 +209,16 @@ class SettingsStore(private val context: Context) {
     suspend fun update(transform: (AppSettings) -> AppSettings): Unit = mutex.withLock {
         val previous = settingsFlow.first()
         val next = transform(previous)
-        val encryptedDaemons = encodeDaemons(next.daemons)
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.DAEMONS] = encryptedDaemons
+        val changed = previous.daemons != next.daemons
+        val activeChanged = previous.activeDaemonId != next.activeDaemonId
+        check(!previous.daemonDecodeFailed || (!changed && !activeChanged)) {
+            "原有连接暂时无法读取，请先在连接管理中重试或清除失效配置"
+        }
+        val encryptedDaemons = if (changed) withContext(Dispatchers.IO) { encodeDaemons(next.daemons) } else null
+        store.edit { prefs ->
+            if (encryptedDaemons != null) prefs[Keys.DAEMONS] = encryptedDaemons
             prefs.remove(Keys.DAEMONS_BACKUP)
-            prefs[Keys.ACTIVE_DAEMON] = next.activeDaemonId ?: ""
+            if (activeChanged) prefs[Keys.ACTIVE_DAEMON] = next.activeDaemonId.orEmpty()
             prefs[Keys.THEME_MODE] = if (next.themeMode == ThemeMode.SEED) "seed" else "dynamic"
             prefs[Keys.THEME_BRIGHTNESS] = when (next.themeBrightness) {
                 ThemeBrightness.SYSTEM -> "system"
@@ -230,7 +248,7 @@ class SettingsStore(private val context: Context) {
             setOf(next.lightBackgroundPath, next.darkBackgroundPath, "")
         if (obsolete.isNotEmpty()) withContext(Dispatchers.IO + NonCancellable) {
             runCatching {
-                val root = File(context.filesDir, "theme").canonicalFile
+                val root = File(filesDir, "theme").canonicalFile
                 obsolete.map { File(it).canonicalFile }.filter { it.parentFile == root }.forEach { it.delete() }
             }.onFailure { AppLogger.w("Settings", "清理旧背景图失败", it) }
         }
@@ -317,8 +335,9 @@ class SettingsStore(private val context: Context) {
     suspend fun acceptDisclaimer() = update { it.copy(disclaimerAccepted = true) }
 
     private fun encodeDaemons(daemons: List<DaemonConfig>): String {
+        validateDaemonRecords(daemons)
         val json = gson.toJson(daemons)
-        return CryptoManager.encrypt(json)
+        return encrypt(json)
             ?: throw IllegalStateException("Daemon 配置加密失败，未保存设置")
     }
 
@@ -327,19 +346,29 @@ class SettingsStore(private val context: Context) {
     /**
      * 新格式加密整个配置；旧格式仅加密 API Key，读取后异步迁移。
      */
+    @Synchronized
     private fun decodeDaemons(stored: String): DecodedDaemons {
+        lastDecoded?.let { if (it.first == stored) return it.second }
+        lastDecoded = null
+        val result = decodeStored(stored)
+        if (!result.failed && CryptoManager.isEncrypted(stored)) lastDecoded = stored to result
+        return result
+    }
+
+    private fun decodeStored(stored: String): DecodedDaemons {
         if (stored.isBlank()) return DecodedDaemons(emptyList(), failed = false)
         val encrypted = CryptoManager.isEncrypted(stored)
-        val json = if (encrypted) CryptoManager.decrypt(stored) ?: return DecodedDaemons(emptyList(), true) else stored
+        val json = if (encrypted) decrypt(stored) ?: return DecodedDaemons(emptyList(), true) else stored
         val parsed = runCatching {
             gson.fromJson<List<DaemonConfig>>(json, object : TypeToken<List<DaemonConfig>>() {}.type)
+                ?.also(::validateDaemonRecords)
         }.getOrNull() ?: return DecodedDaemons(emptyList(), failed = true)
         if (encrypted) return DecodedDaemons(parsed, failed = false)
 
         val migrated = mutableListOf<DaemonConfig>()
         for (daemon in parsed) {
             val key = if (CryptoManager.isEncrypted(daemon.apiKey)) {
-                CryptoManager.decrypt(daemon.apiKey) ?: return DecodedDaemons(emptyList(), failed = true)
+                decrypt(daemon.apiKey) ?: return DecodedDaemons(emptyList(), failed = true)
             } else {
                 daemon.apiKey
             }
@@ -358,7 +387,7 @@ class SettingsStore(private val context: Context) {
         migrationScope.launch {
             runCatching {
                 val encrypted = encodeDaemons(daemons)
-                context.settingsDataStore.edit { prefs ->
+                store.edit { prefs ->
                     if (prefs[Keys.DAEMONS] == stored) prefs[Keys.DAEMONS] = encrypted
                     prefs.remove(Keys.DAEMONS_BACKUP)
                 }
@@ -368,21 +397,23 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    private fun clearCorruptDaemons(stored: String) {
-        if (corruptCleanupScheduled) return
-        corruptCleanupScheduled = true
-        AppLogger.e(
-            "Settings",
-            "Daemon 配置无法解密或解析；已清理不可恢复的数据，请在设置页重新添加连接",
-        )
-        migrationScope.launch {
-            runCatching {
-                context.settingsDataStore.edit { prefs ->
-                    if (prefs[Keys.DAEMONS] == stored) prefs.remove(Keys.DAEMONS)
-                    prefs.remove(Keys.DAEMONS_BACKUP)
-                }
-            }.onFailure { AppLogger.w("Settings", "清理损坏的 Daemon 配置失败", it) }
+    fun retryDaemons() {
+        retryVersion.update { it + 1 }
+    }
+
+    suspend fun clearUnreadableDaemons(): Boolean = mutex.withLock {
+        var cleared = false
+        store.edit { prefs ->
+            val stored = prefs[Keys.DAEMONS] ?: return@edit
+            if (decodeDaemons(stored).failed) {
+                prefs.remove(Keys.DAEMONS)
+                prefs.remove(Keys.ACTIVE_DAEMON)
+                prefs.remove(Keys.DAEMONS_BACKUP)
+                cleared = true
+            }
         }
+        retryDaemons()
+        cleared
     }
 
     private fun clearLegacyCorruptBackup() {
@@ -390,8 +421,21 @@ class SettingsStore(private val context: Context) {
         legacyBackupCleanupScheduled = true
         migrationScope.launch {
             runCatching {
-                context.settingsDataStore.edit { it.remove(Keys.DAEMONS_BACKUP) }
+                store.edit { it.remove(Keys.DAEMONS_BACKUP) }
             }.onFailure { AppLogger.w("Settings", "清理旧版 Daemon 备份失败", it) }
         }
+    }
+}
+
+
+internal fun validateDaemonRecords(daemons: List<DaemonConfig>) {
+    val ids = mutableSetOf<String>()
+    for (config in daemons) {
+        require(config.id.isNotBlank() && ids.add(config.id)) { "连接标识无效或重复" }
+        require(config.baseUrl.isNotBlank() && config.endpoints.all { it.isNotBlank() }) { "连接地址无效" }
+        requireNotNull(config.name)
+        requireNotNull(config.apiKey)
+        DaemonTls.validate(config.trustedCertificates)
+        config.pairingDeviceId?.let { require(UUID.fromString(it).toString() == it) { "配对设备标识无效" } }
     }
 }

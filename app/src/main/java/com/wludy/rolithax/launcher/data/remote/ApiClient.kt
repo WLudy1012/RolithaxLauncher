@@ -13,12 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 object ApiClient {
 
@@ -37,7 +32,11 @@ object ApiClient {
         return buildDaemonConnection(baseUrl, apiKey).api
     }
 
-    fun buildDaemonConnection(baseUrl: String, apiKey: String): DaemonConnection {
+    fun buildDaemonConnection(
+        baseUrl: String,
+        apiKey: String,
+        trustedCertificates: Map<String, String> = emptyMap(),
+    ): DaemonConnection {
         val builder = OkHttpClient.Builder()
             .addInterceptor(httpLoggingInterceptor())
             .addInterceptor { chain ->
@@ -51,9 +50,7 @@ object ApiClient {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
 
-        // 守护进程常启用自签 HTTPS 证书，默认 TrustManager 会抛 CertPathValidatorException；
-        // 此处信任所有证书（仅用于连接用户自己的守护进程）。
-        configureDaemonHttpClient(builder)
+        DaemonTls.configure(builder, baseUrl, trustedCertificates)
         val client = builder.build()
 
         val api = Retrofit.Builder()
@@ -65,59 +62,20 @@ object ApiClient {
         return DaemonConnection(api, client)
     }
 
-    /**
-     * 给 OkHttpClient.Builder 配置信任所有证书的 SSL。
-     *
-     * 适用边界（必须严格限定）：仅用于连接**用户自己部署的 Daemon**——其自签证书无法被
-     * Android 系统信任链校验，放开校验是可用性前置条件；不用于任何第三方公开服务
-     * （公开 API 客户端在本类中单独构建，不经过本方法）。
-     *
-     * 风险知情：本方法等价于“已关闭证书校验”——连接存在被中间人窃听/篡改的可能；
-     * 因此连接向导的 HTTP 明文警告弹窗会同时向用户明示这一点。
-     * 不使用证书固定（证书固定会在用户更换自签证书后直接断连，维护成本大于收益）。
-     *
-     * sslSocketFactory 与 hostnameVerifier 使用同一个 X509TrustManager 实例。
-     */
-    fun configureDaemonHttpClient(builder: OkHttpClient.Builder) {
-        val manager = trustAllManager()
-        builder
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .sslSocketFactory(trustAllSslSocketFactory(manager), manager)
-            .hostnameVerifier { _, _ -> true }
-    }
-
-    /**
-     * 脱敏 HTTP 日志拦截器：仅记录方法 + scheme://host/path（不含查询参数与请求头），
-     * 响应只记录状态码与耗时；异常记录 exception class/message。API Key 永不落日志。
-     */
     private fun httpLoggingInterceptor(): okhttp3.Interceptor = okhttp3.Interceptor { chain ->
         val request = chain.request()
         val url = request.url
-        val safeUrl = "${url.scheme}://${url.host}${url.encodedPath}"
-        val started = System.currentTimeMillis()
+        val safeUrl = "${url.scheme}://${url.host}:${url.port}"
+        val started = System.nanoTime()
         try {
             val response = chain.proceed(request)
-            val cost = System.currentTimeMillis() - started
+            val cost = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
             AppLogger.d("HTTP", "${request.method} $safeUrl -> ${response.code} (${cost}ms)")
             response
         } catch (e: Exception) {
-            AppLogger.w("HTTP", "请求失败 ${request.method} $safeUrl", e)
+            AppLogger.w("HTTP", "请求失败 ${request.method} $safeUrl ${e.javaClass.simpleName}")
             throw e
         }
-    }
-
-    /** 信任所有证书的 X509TrustManager（仅守护进程内网自签场景使用）。 */
-    private fun trustAllManager(): X509TrustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-    }
-
-    private fun trustAllSslSocketFactory(manager: X509TrustManager): javax.net.ssl.SSLSocketFactory {
-        val context = SSLContext.getInstance("TLS")
-        context.init(null, arrayOf<TrustManager>(manager), SecureRandom())
-        return context.socketFactory
     }
 
     /** 构建 MSLX 官方在线 API 客户端(无需认证)。 */
@@ -256,7 +214,7 @@ object ApiClient {
     /**
      * 构建第三方服务器状态查询客户端（mcsrvstat.us / mcstatus.io，公开接口无需认证）。
      *
-     * 与其它公开 API 客户端一致：不启用「信任所有证书」（那只用于用户自部署的 Daemon）。
+     * 公开 API 客户端始终使用系统证书校验。
      */
     private fun <T> buildServerStatusApi(baseUrl: String, service: Class<T>): T {
         val client = OkHttpClient.Builder()

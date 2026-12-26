@@ -1,6 +1,11 @@
 package com.wludy.rolithax.launcher.data.localengine
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
@@ -14,6 +19,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 class LocalDownloaderTest {
 
@@ -95,5 +101,43 @@ class LocalDownloaderTest {
         server.enqueue(MockResponse().setResponseCode(404))
 
         assertEquals(0L, LocalDownloader.contentLength(server.url("/missing.tar.xz").toString()))
+    }
+
+    @Test
+    fun failedVerificationLeavesOriginalAndUnrelatedPartAlone() = runBlocking {
+        val original = File(dir, "core.jar").apply { writeText("old") }
+        val other = File(dir, "core.jar.part").apply { writeText("other") }
+        server.enqueue(MockResponse().setBody("wrong"))
+        val result = runCatching {
+            LocalDownloader.download(server.url("/file").toString(), original, sha256(payload(1)))
+        }
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("校验失败"))
+        assertEquals("old", original.readText())
+        assertEquals("other", other.readText())
+        assertEquals(2, dir.listFiles()!!.size)
+    }
+
+    @Test
+    fun cancellingWhenServerStallsClosesCallAndRemovesTempFile() = runBlocking {
+        val target = File(dir, "core.jar").apply { writeText("old") }
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val job = launch(Dispatchers.IO) {
+            LocalDownloader.download(server.url("/file").toString(), target, sha256(payload(1)))
+        }
+        assertTrue(server.takeRequest(5, TimeUnit.SECONDS) != null)
+        withTimeout(4_000) { job.cancelAndJoin() }
+        assertEquals("old", target.readText())
+        assertEquals(listOf("core.jar"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun refusesToReplaceDirectory() = runBlocking {
+        val destination = File(dir, "data").apply { mkdir() }
+        val result = runCatching {
+            LocalDownloader.download(server.url("/file").toString(), destination, sha256(payload(1)))
+        }
+        assertTrue(result.isFailure)
+        assertTrue(destination.isDirectory)
+        assertEquals(0, server.requestCount)
     }
 }

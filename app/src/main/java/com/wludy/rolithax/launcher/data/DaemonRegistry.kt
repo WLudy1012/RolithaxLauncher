@@ -1,6 +1,8 @@
 package com.wludy.rolithax.launcher.data
 
 import com.wludy.rolithax.launcher.data.remote.ApiClient
+import com.wludy.rolithax.launcher.data.remote.DaemonCertificateFailure
+import com.wludy.rolithax.launcher.data.remote.DaemonTls
 import com.wludy.rolithax.launcher.data.model.StatusData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -110,7 +112,7 @@ class DaemonRegistry {
                 ?: configuredEndpoints.firstOrNull().orEmpty()
             val repository = repositories.getOrPut(daemon.id) { InstanceRepository() }
             try {
-                repository.configure(endpoint, daemon.apiKey, daemon.allowHttp)
+                repository.configure(endpoint, daemon.apiKey, daemon.allowHttp, daemon.trustedCertificates)
             } catch (_: IllegalArgumentException) {
                 repository.close()
                 invalid += daemon.id
@@ -198,13 +200,17 @@ class DaemonRegistry {
         val probe = InstanceRepository()
         val started = System.currentTimeMillis()
         try {
-            probe.configure(endpoint, config.apiKey, config.allowHttp)
+            probe.configure(endpoint, config.apiKey, config.allowHttp, config.trustedCertificates)
             val result = if (verify) Result.success(probe.verify()) else probe.getStatus()
             return EndpointProbe(endpoint, System.currentTimeMillis() - started, result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val failure = if (e is IllegalArgumentException) IllegalArgumentException("Daemon 地址无效") else e
+            val failure = when {
+                e is IllegalArgumentException -> IllegalArgumentException("Daemon 地址无效")
+                DaemonTls.isCertificateFailure(e) -> DaemonCertificateFailure(endpoint, e)
+                else -> e
+            }
             return EndpointProbe(endpoint, System.currentTimeMillis() - started, Result.failure(failure))
         } finally {
             probe.close()
@@ -248,7 +254,7 @@ class DaemonRegistry {
             return
         }
 
-        repository.configure(selected.endpoint, config.apiKey, config.allowHttp)
+        repository.configure(selected.endpoint, config.apiKey, config.allowHttp, config.trustedCertificates)
         if (previousEndpoint != selected.endpoint) {
             lastEndpoint[config.id] = selected.endpoint
             lastSwitchAt[config.id] = now

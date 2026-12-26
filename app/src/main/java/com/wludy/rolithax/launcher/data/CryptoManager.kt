@@ -23,9 +23,12 @@ object CryptoManager {
     /** 密文前缀：用于区分"旧明文"与"新密文"，避免把密文误当明文展示。 */
     private const val ENC_PREFIX = "enc:v1:"
 
-    private fun getOrCreateKey(): SecretKey {
+    @Synchronized
+    private fun key(create: Boolean): SecretKey? {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+        if (!create) return null
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
@@ -46,7 +49,7 @@ object CryptoManager {
         if (plain.isEmpty()) return plain
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            cipher.init(Cipher.ENCRYPT_MODE, key(create = true) ?: return null)
             val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             val iv = cipher.iv
             val combined = ByteArray(iv.size + ciphertext.size)
@@ -60,7 +63,7 @@ object CryptoManager {
      * 解密带 enc:v1: 前缀的密文。
      * - 无前缀（旧版本明文）→ 原样返回，兼容迁移；
      * - 有前缀但解密失败（如备份恢复后 Keystore 密钥丢失）→ 返回 null，
-     *   由调用方清空该字段，避免把密文当明文展示。
+     *   等待用户重试，读取失败时不生成替代密钥。
      */
     fun decrypt(encoded: String): String? {
         if (encoded.isEmpty()) return encoded
@@ -71,7 +74,7 @@ object CryptoManager {
             val iv = combined.copyOfRange(0, IV_LENGTH_BYTES)
             val ciphertext = combined.copyOfRange(IV_LENGTH_BYTES, combined.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, key(create = false) ?: return null, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         }.getOrNull()
     }

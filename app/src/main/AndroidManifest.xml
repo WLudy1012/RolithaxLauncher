@@ -55,7 +55,6 @@
         <activity
             android:name=".ui.connect.PairingScanActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
             android:theme="@style/Theme.Rolithax.Scanner"
             android:windowSoftInputMode="stateAlwaysHidden" />
 

@@ -80,6 +80,7 @@ object AppLogger {
     }
 
     /** 清空主日志。 */
+    @Synchronized
     fun clearLogs() {
         val file = logDir?.let { File(it, LOG_FILE) } ?: return
         runCatching { file.writeText("") }
@@ -111,6 +112,7 @@ object AppLogger {
         }
     }
 
+    @Synchronized
     private fun writeCrashReport(stack: String) {
         val dir = logDir ?: return
         val sb = StringBuilder()
@@ -119,7 +121,7 @@ object AppLogger {
         sb.append("设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
         sb.append("应用: v$appVersion\n")
         sb.append("========== 堆栈 ==========\n")
-        sb.append(sanitize(stack))
+        sb.append(LogRedactor.sanitize(stack))
         runCatching { File(dir, CRASH_FILE).writeText(sb.toString()) }
     }
 
@@ -131,13 +133,13 @@ object AppLogger {
             append(' ')
             append(level)
             append('/')
-            append(sanitize(tag))
+            append(LogRedactor.sanitize(tag))
             append(": ")
-            append(sanitize(message))
+            append(LogRedactor.sanitize(message))
             if (throwable != null) {
                 val stack = StringWriter()
                 throwable.printStackTrace(PrintWriter(stack))
-                append('\n').append(sanitize(stack.toString().trimEnd()))
+                append('\n').append(LogRedactor.sanitize(stack.toString().trimEnd()))
             }
             append('\n')
         }
@@ -150,32 +152,5 @@ object AppLogger {
             }
             FileWriter(file, true).use { it.append(line) }
         }
-    }
-
-    /** 脱敏：隐藏 apiKey / token / password / cookie / 授权头等敏感值。 */
-    private fun sanitize(text: String): String {
-        var out = Regex("(?i)\\b(?:https?|wss?)://[^\\s\\\"'<>]+")
-            .replace(text, "<url>")
-        out = Regex("(?i)\\b[A-Z]:\\\\(?:[^\\s<>:\"|?*]+\\\\)*[^\\s<>:\"|?*]*")
-            .replace(out, "<path>")
-        out = Regex("(?<![\\w:])/(?:[^/\\s\\\"'<>]+/)*[^/\\s\\\"'<>]*")
-            .replace(out, "<path>")
-        out = Regex("\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?::\\d{1,5})?\\b")
-            .replace(out, "<address>")
-        out = Regex("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+")
-            .replace(out, "Bearer ***")
-        val secretPatterns = listOf(
-            Regex("(?i)(api[_-]?key|apikey|x-api-key)\\s*[:=]\\s*[\"']?[^\\s&\"']+"),
-            Regex("(?i)(access[_-]?token|refresh[_-]?token|token|password|passwd)\\s*[:=]\\s*[\"']?[^\\s&\"']+"),
-            Regex("(?i)(authorization)\\s*[:=]\\s*[\"']?[^\\s&\"']+"),
-            Regex("(?i)(cookie|set-cookie)\\s*[:=]\\s*[\"']?[^\\s&\"']+"),
-        )
-        secretPatterns.forEach { regex ->
-            out = regex.replace(out) { m ->
-                val label = m.value.substringBefore('=').substringBefore(':').trim()
-                "$label=***"
-            }
-        }
-        return out
     }
 }

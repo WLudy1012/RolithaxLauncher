@@ -103,7 +103,7 @@ object ServerFiles {
         // 2. eula.txt（内容格式与 daemon AgreeEULA 一致）
         val eula = File(dir, EULA_NAME)
         if (!eula.exists()) {
-            eula.writeText(
+            eula.replaceText(
                 "#By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\n" +
                     "#$now\n" +
                     "eula=$agreeEula\n",
@@ -114,7 +114,7 @@ object ServerFiles {
         // 3. server.properties（缺失才写，带常见键的默认值；其余键由服务端首次启动补全）
         val properties = File(dir, PROPERTIES_NAME)
         if (!properties.exists()) {
-            properties.writeText(renderServerProperties(meta, now))
+            properties.replaceText(renderServerProperties(meta, now))
             written += PROPERTIES_NAME
         }
 
@@ -122,7 +122,7 @@ object ServerFiles {
         EMPTY_JSON_FILES.forEach { name ->
             val f = File(dir, name)
             if (!f.exists()) {
-                f.writeText("[]\n")
+                f.replaceText("[]\n")
                 written += name
             }
         }
@@ -135,7 +135,7 @@ object ServerFiles {
             createdAt = meta.createdAt.ifBlank { now },
             updatedAt = now,
         )
-        File(dir, META_NAME).writeText(
+        File(dir, META_NAME).replaceText(
             GsonBuilder().setPrettyPrinting().create().toJson(finalMeta) + "\n",
         )
         written += META_NAME
@@ -168,22 +168,23 @@ object ServerFiles {
             "level-name" to meta.levelName,
         )
         if (!file.isFile) {
-            file.writeText(renderServerProperties(meta, LocalStorage.nowIso()))
+            file.replaceText(renderServerProperties(meta, LocalStorage.nowIso()))
             return@runCatching
         }
         val lines = file.readLines().toMutableList()
         val seen = mutableSetOf<String>()
         for (i in lines.indices) {
             val line = lines[i]
-            if (!line.contains('=')) continue
-            val key = line.substringBefore('=')
+            val separator = line.indexOfAny(charArrayOf('=', ':'))
+            if (separator <= 0) continue
+            val key = line.substring(0, separator).trim()
             if (updates.containsKey(key)) {
                 lines[i] = "$key=${updates[key]}"
                 seen += key
             }
         }
         updates.forEach { (k, v) -> if (k !in seen) lines += "$k=$v" }
-        file.writeText(lines.joinToString("\n") + "\n")
+        file.replaceText(lines.joinToString("\n") + "\n")
         AppLogger.i("ServerFiles", "已同步 server.properties：${dir.name}")
     }
 

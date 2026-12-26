@@ -4,9 +4,14 @@ import android.content.Context
 import com.google.gson.Gson
 import com.wludy.rolithax.launcher.data.ServerRef
 import com.wludy.rolithax.launcher.data.localengine.LocalDownloader
+import com.wludy.rolithax.launcher.data.localengine.LocalInstanceAccess
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
 import com.wludy.rolithax.launcher.data.localengine.LocalServerRuntime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipFile
@@ -17,39 +22,66 @@ class LocalResourceInstaller {
         target: ServerRef,
         entries: List<ResourceCartEntry>,
         onProgress: (Float, String) -> Unit,
-    ): List<String> {
+    ): List<String> = withContext(Dispatchers.IO) {
         require(target.isLocal) { "本机安装目标无效" }
         require(entries.isNotEmpty()) { "购物清单为空" }
-        if (LocalServerRuntime.running.value && LocalServerRuntime.currentDirName == target.instanceId) {
+        LocalInstanceAccess.write(target.instanceId) {
+            installReserved(context, target, entries, onProgress)
+        }
+    }
+
+    private suspend fun installReserved(
+        context: Context,
+        target: ServerRef,
+        entries: List<ResourceCartEntry>,
+        onProgress: (Float, String) -> Unit,
+    ): List<String> {
+        if (LocalServerRuntime.isRunningOrStarting(target.instanceId)) {
             throw IllegalStateException("实例正在运行，请先停止服务端再安装资源")
         }
         val root = LocalInstanceStore.resolve(context, target.instanceId)?.second
             ?: throw IllegalStateException("本机实例不存在")
-        val rootPath = root.canonicalPath + File.separator
-        val stage = File(root, ".rolithax-install-${UUID.randomUUID()}").apply { mkdirs() }
-        val files = mutableListOf<PendingFile>()
-        val committed = mutableListOf<CommittedFile>()
-        var preserveStage = false
-        try {
-            var itemIndex = 0
-            for (entry in entries) {
+        val installed = installInto(root) { stage, files ->
+            entries.forEachIndexed { itemIndex, entry ->
+                currentCoroutineContext().ensureActive()
                 val file = entry.version.files.firstOrNull { it.primary } ?: entry.version.files.first()
                 val staged = File(stage, "package-$itemIndex")
-                download(file, staged, maxBytes = if (entry.project.type == "modpack") MAX_MODPACK_ARCHIVE_BYTES else null) { progress ->
+                download(file, staged, maxBytes = if (entry.project.type == "modpack") MAX_MODPACK_ARCHIVE_BYTES else MAX_PACK_BYTES) { progress ->
                     onProgress(((itemIndex + progress) / entries.size).coerceIn(0f, 1f), "下载 ${entry.project.name}")
                 }
                 require(file.size <= 0 || staged.length() == file.size) { "${entry.project.name} 文件长度校验失败" }
                 if (entry.project.type == "modpack") {
-                    expandModpack(staged, stage, files)
+                    val contents = File(stage, "contents-$itemIndex")
+                    check(contents.mkdir()) { "无法创建整合包临时目录" }
+                    expandModpack(staged, contents, files)
                 } else {
                     files += PendingFile(staged, destination(entry.project.type, file.filename, entry, root), false)
                 }
-                itemIndex++
             }
-            val duplicate = files.groupBy { it.relativeTarget.lowercase() }.entries.firstOrNull { it.value.size > 1 }
-            require(duplicate == null) { "购物清单中的多个资源将覆盖同一文件：${duplicate?.key.orEmpty()}" }
-            commit(root, rootPath, stage, files, committed)
-            onProgress(1f, "安装完成")
+        }
+        onProgress(1f, "安装完成")
+        return installed
+    }
+
+    internal suspend fun installInto(
+        directory: File,
+        prepare: suspend (File, MutableList<PendingFile>) -> Unit,
+    ): List<String> {
+        val root = directory.canonicalFile
+        val stage = File(root, ".rolithax-install-${UUID.randomUUID()}")
+        check(stage.mkdir()) { "无法创建安装临时目录" }
+        val files = mutableListOf<PendingFile>()
+        val committed = mutableListOf<CommittedFile>()
+        var preserveStage = false
+        try {
+            prepare(stage, files)
+            currentCoroutineContext().ensureActive()
+            val seen = mutableSetOf<String>()
+            for (file in files) {
+                val relative = safeRelative(file.relativeTarget)
+                require(seen.add(relative.lowercase())) { "购物清单中的多个资源将覆盖同一文件：$relative" }
+            }
+            commit(root, stage, files, committed)
             return committed.map { it.target.relativeTo(root).path.replace(File.separatorChar, '/') }
         } catch (error: Throwable) {
             preserveStage = !rollback(committed)
@@ -110,7 +142,8 @@ class LocalResourceInstaller {
                     algorithm,
                     onProgress,
                     allowedHosts = ResourceMirrors.ALLOWED_RESOURCE_DOWNLOAD_HOSTS,
-                    maxBytes = maxBytes,
+                    maxBytes = listOfNotNull(maxBytes, expectedSize.takeIf { it > 0 }).minOrNull(),
+                    totalBytesHint = expectedSize,
                 )
                 require(expectedSize <= 0 || target.length() == expectedSize) { "文件长度校验失败" }
                 return
@@ -138,7 +171,7 @@ class LocalResourceInstaller {
         }
     }
 
-    private suspend fun expandModpack(archive: File, stage: File, output: MutableList<PendingFile>) {
+    internal suspend fun expandModpack(archive: File, stage: File, output: MutableList<PendingFile>) {
         ZipFile(archive).use { zip ->
             val index = zip.getEntry("modrinth.index.json") ?: throw IllegalArgumentException("整合包清单损坏")
             require(index.size in 1..4L * 1024 * 1024) { "整合包清单大小无效" }
@@ -146,6 +179,7 @@ class LocalResourceInstaller {
             require(manifest.files.size <= MAX_PACK_ENTRIES) { "整合包文件数量过多" }
             var unpacked = 0L
             manifest.files.forEachIndexed { fileIndex, item ->
+                currentCoroutineContext().ensureActive()
                 if (item.env?.server == "unsupported") return@forEachIndexed
                 require(item.downloads.isNotEmpty()) { "整合包文件缺少下载地址：${item.path}" }
                 val relative = safeRelative(item.path)
@@ -175,56 +209,65 @@ class LocalResourceInstaller {
                 output += PendingFile(staged, relative, false)
             }
 
-            val hasServerOverrides = zip.entries().asSequence().any { it.name.startsWith("server-overrides/") }
-            val prefix = if (hasServerOverrides) "server-overrides/" else "overrides/"
-            var overrideIndex = 0
-            var overrideBytes = 0L
-            zip.entries().asSequence()
-                .filter { it.name.startsWith(prefix) && !it.isDirectory }
-                .forEach { item ->
-                    require(overrideIndex < MAX_OVERRIDE_ENTRIES) { "整合包 override 文件数量超出限制" }
-                    if (item.size >= 0) {
-                        require(item.size <= MAX_OVERRIDE_FILE_BYTES) { "整合包 override 单文件超出限制" }
-                        require(item.size <= MAX_OVERRIDE_TOTAL_BYTES - overrideBytes) { "整合包 override 总解压数据超出限制" }
-                    }
-                    val relative = safeRelative(item.name.removePrefix(prefix))
-                    val staged = File(stage, "override-${overrideIndex++}")
-                    zip.getInputStream(item).use { input -> staged.outputStream().use { outputStream ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            require(total <= MAX_OVERRIDE_FILE_BYTES) { "整合包 override 单文件超出限制" }
-                            require(count.toLong() <= MAX_OVERRIDE_TOTAL_BYTES - overrideBytes) { "整合包 override 总解压数据超出限制" }
-                            overrideBytes += count
-                            outputStream.write(buffer, 0, count)
-                        }
-                    } }
-                    require(item.size < 0 || staged.length() == item.size) { "整合包 override 文件长度不匹配" }
-                    output += PendingFile(staged, relative, true)
+            val overrides = linkedMapOf<String, java.util.zip.ZipEntry>()
+            var entryCount = 0
+            for (prefix in listOf("overrides/", "server-overrides/")) {
+                val layer = mutableSetOf<String>()
+                for (entry in zip.entries()) {
+                    currentCoroutineContext().ensureActive()
+                    if (entry.isDirectory || !entry.name.startsWith(prefix)) continue
+                    require(++entryCount <= MAX_OVERRIDE_ENTRIES) { "整合包 override 文件数量超出限制" }
+                    val key = safeRelative(entry.name.removePrefix(prefix)).lowercase()
+                    require(layer.add(key)) { "整合包中有重复的配置文件：$key" }
+                    overrides[key] = entry
                 }
+            }
+            var overrideBytes = 0L
+            overrides.values.forEachIndexed { overrideIndex, item ->
+                currentCoroutineContext().ensureActive()
+                if (item.size >= 0) {
+                    require(item.size <= MAX_OVERRIDE_FILE_BYTES) { "整合包 override 单文件超出限制" }
+                    require(item.size <= MAX_OVERRIDE_TOTAL_BYTES - overrideBytes) { "整合包 override 总解压数据超出限制" }
+                }
+                val relative = safeRelative(item.name.substringAfter('/'))
+                val staged = File(stage, "override-$overrideIndex")
+                zip.getInputStream(item).use { input -> staged.outputStream().use { outputStream ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= MAX_OVERRIDE_FILE_BYTES) { "整合包 override 单文件超出限制" }
+                        require(count.toLong() <= MAX_OVERRIDE_TOTAL_BYTES - overrideBytes) { "整合包 override 总解压数据超出限制" }
+                        overrideBytes += count
+                        outputStream.write(buffer, 0, count)
+                    }
+                } }
+                require(item.size < 0 || staged.length() == item.size) { "整合包 override 文件长度不匹配" }
+                output += PendingFile(staged, relative, true)
+            }
         }
     }
 
-    private fun commit(root: File, rootPath: String, stage: File, files: List<PendingFile>, committed: MutableList<CommittedFile>) {
+    private suspend fun commit(root: File, stage: File, files: List<PendingFile>, committed: MutableList<CommittedFile>) {
         files.forEachIndexed { index, item ->
-            val target = File(root, safeRelative(item.relativeTarget)).canonicalFile
-            require(target.path.startsWith(rootPath)) { "安装路径越过实例目录" }
+            currentCoroutineContext().ensureActive()
+            val target = File(root, safeRelative(item.relativeTarget))
+            require(target == target.canonicalFile && !target.startsWith(stage)) { "安装路径无效" }
+            require(item.staged.isFile && item.staged.canonicalFile.startsWith(stage)) { "待安装文件不存在" }
+            require(!target.exists() || target.isFile) { "安装目标不是普通文件：${item.relativeTarget}" }
             if (item.preserveExisting && target.exists()) return@forEachIndexed
-            target.parentFile?.mkdirs()
+            val parent = requireNotNull(target.parentFile)
+            check(parent.isDirectory || parent.mkdirs()) { "无法创建安装目录：${item.relativeTarget}" }
             val backup = if (target.exists()) File(stage, "backup-$index").also {
                 check(target.renameTo(it)) { "无法备份目标文件：${item.relativeTarget}" }
             } else null
-            try {
-                check(item.staged.renameTo(target)) { "无法提交已校验文件：${item.relativeTarget}" }
-                committed += CommittedFile(target, backup)
-            } catch (error: Throwable) {
-                if (target.exists()) target.delete()
-                backup?.renameTo(target)
-                throw error
-            }
+            val change = CommittedFile(target, backup)
+            committed += change
+            check(item.staged.renameTo(target)) { "无法提交已校验文件：${item.relativeTarget}" }
+            change.installed = true
         }
     }
 
@@ -232,8 +275,8 @@ class LocalResourceInstaller {
         var restored = true
         files.asReversed().forEach { file ->
             try {
-                if (file.target.exists() && !file.target.delete()) throw IllegalStateException("无法移除新文件")
-                if (file.backup != null && !file.backup.renameTo(file.target)) throw IllegalStateException("无法恢复备份文件")
+                if (file.installed && file.target.exists() && (!file.target.isFile || !file.target.delete())) throw IllegalStateException("无法移除新文件")
+                if (file.backup != null && (file.target.exists() || !file.backup.renameTo(file.target))) throw IllegalStateException("无法恢复备份文件")
             } catch (_: Throwable) {
                 restored = false
             }
@@ -248,7 +291,7 @@ class LocalResourceInstaller {
     }
 
     private fun safeRelative(value: String): String {
-        val normalized = value.replace('\\', '/').trimStart('/')
+        val normalized = value.replace('\\', '/')
         val parts = normalized.split('/')
         require(normalized.isNotBlank() && ':' !in normalized && parts.none { it.isBlank() || it == "." || it == ".." }) { "资源路径无效" }
         return parts.joinToString(File.separator)
@@ -265,8 +308,8 @@ class LocalResourceInstaller {
         else -> error("不支持的摘要算法")
     }
 
-    private data class PendingFile(val staged: File, val relativeTarget: String, val preserveExisting: Boolean)
-    private data class CommittedFile(val target: File, val backup: File?)
+    internal data class PendingFile(val staged: File, val relativeTarget: String, val preserveExisting: Boolean)
+    private data class CommittedFile(val target: File, val backup: File?, var installed: Boolean = false)
     private data class PackManifest(val files: List<PackFile> = emptyList())
     private data class PackFile(
         val path: String = "",

@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 data class InstancesUiState(
@@ -93,7 +95,7 @@ class InstancesViewModel(application: Application) : AndroidViewModel(applicatio
                         _state.update { it.copy(deleteError = "本地实例正在启动或运行，请停止后再删除") }
                         return@launch
                     }
-                    LocalInstanceStore.delete(getApplication(), dir)
+                    withContext(Dispatchers.IO) { LocalInstanceStore.delete(getApplication(), dir) }
                 } else {
                     val ref = server.ref
                     val id = server.remoteId

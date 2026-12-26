@@ -45,6 +45,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -224,7 +225,7 @@ private fun PanelNode(
             else SchemaVideo(file, node.label, modifier)
         }
         "tabs" -> {
-            var selected by remember(node.id, snapshot.packageRevision) { mutableStateOf(0) }
+            var selected by remember(node.id, snapshot.packageRevision) { mutableIntStateOf(0) }
             val tabs = node.children
             if (tabs.isNotEmpty()) Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ScrollableTabRow(selectedTabIndex = selected.coerceIn(tabs.indices)) {

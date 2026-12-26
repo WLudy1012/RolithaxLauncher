@@ -14,7 +14,9 @@ import com.wludy.rolithax.launcher.data.ServerRef
 import com.wludy.rolithax.launcher.data.ensureRepository
 import com.wludy.rolithax.launcher.data.localengine.InstanceStorage
 import com.wludy.rolithax.launcher.data.localengine.LocalCoreInstaller
+import com.wludy.rolithax.launcher.data.localengine.LocalInstanceAccess
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceMeta
+import com.wludy.rolithax.launcher.data.localengine.LocalInstancePlacement
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
 import com.wludy.rolithax.launcher.data.localengine.LocalJreManager
 import com.wludy.rolithax.launcher.data.localengine.LocalStorage
@@ -856,9 +858,6 @@ class CreateInstanceViewModel(
             return
         }
         val context = getApplication<Application>()
-        val runtime = LocalJreManager.runtimeById(s.selectedRuntimeId)
-        // 核心名：选择器写入的 core 形如 "$core-$version.jar"，去掉后缀还原；无则用运行时 id 占位
-        val coreName = s.core.removeSuffix("-${s.onlineGameVersion}.jar").ifBlank { "server" }
         _state.update {
             it.copy(
                 submitting = true,
@@ -870,71 +869,82 @@ class CreateInstanceViewModel(
                 creationLogs = listOf(CreationLog("开始下载服务端核心 ${s.core}", null)),
             )
         }
-        localCreation = viewModelScope.launch {
-            LocalStorage.migrateLegacy(context)
-            val global = runCatching { settingsStore.settingsFlow.first() }.getOrDefault(AppSettings())
-            val placement = withContext(Dispatchers.IO) {
-                LocalInstanceStore.createDir(context, s.name, s.localInstanceStorage).also { placement ->
+        localCreation = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val global = settingsStore.settingsFlow.first()
+                ensureActive()
+                LocalInstanceAccess.create({
+                    LocalStorage.migrateLegacy(context)
+                    LocalInstanceStore.createDir(context, s.name, s.localInstanceStorage)
+                }) { placement ->
                     _state.update { it.copy(createdDirName = placement.dirName) }
+                    installLocal(s, placement, global)
                 }
-            }
-            if (s.localInstanceStorage == InstanceStorage.PUBLIC && placement.storage == InstanceStorage.PRIVATE) {
-                // 未拿到「所有文件访问」：不阻断开服，静默降到私有并告知一句
-                _message.tryEmit("未获得公共目录权限，本次实例已建在应用私有目录")
-            }
-            val meta = LocalInstanceMeta(
-                name = s.name,
-                directory = placement.dirName,
-                runtimeId = runtime.id,
-                javaMajor = runtime.javaMajor,
-                abi = LocalJreManager.currentAbi(),
-                minMemMb = s.minM,
-                maxMemMb = s.maxM,
-                jvmArgs = s.args.trim(),
-                useSerialGc = s.localUseSerialGc,
-                keepAlive = s.localKeepAlive,
-                storage = placement.storage.key,
-                // 创建时没改过全局默认（内存/参数）→ 标记为跟随，以后改全局不用逐实例改
-                inheritGlobal = s.minM == global.localMinMemMb &&
-                    s.maxM == global.localMaxMemMb &&
-                    s.args.trim() == global.localJvmArgs.trim(),
-                motd = s.name,
-            )
-            _state.update {
-                it.copy(
-                    localInstanceStorage = placement.storage,
-                    creationLogs = it.creationLogs +
-                        CreationLog("实例目录：${LocalStorage.displayPath(context, placement.dir)}", null),
-                )
-            }
-            LocalCoreInstaller(repository).installFromUrls(
-                urls = buildList {
-                    add(s.coreUrl to s.coreSha256)
-                    s.coreMirrors.forEach { mirror -> add(mirror.url to (mirror.sha256 ?: s.coreSha256)) }
-                },
-                core = coreName,
-                version = s.onlineGameVersion,
-                serverDir = placement.dir,
-                meta = meta,
-                agreeEula = s.ignoreEula,
-            ) { p ->
-                _state.update { it.copy(creationProgress = (p * 100.0).coerceIn(0.0, 100.0)) }
-            }.onSuccess { (_, finalMeta) ->
-                AppLogger.i("Create", "本机实例创建完成：${finalMeta.directory}")
-                _state.update {
-                    it.copy(
-                        submitting = false,
-                        creating = false,
-                        creationProgress = 100.0,
-                        success = true,
-                        createdDirName = finalMeta.directory,
-                    )
-                }
-            }.onFailure { e ->
-                if (e is CancellationException) throw e
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
                 AppLogger.w("Create", "本机实例创建失败", e)
                 _state.update { it.copy(submitting = false, creating = false, error = "创建失败：${e.message}") }
                 _message.tryEmit("创建失败：${e.message}")
+            }
+        }
+    }
+
+    private suspend fun installLocal(s: CreateInstanceUiState, placement: LocalInstancePlacement, global: AppSettings) {
+        val context = getApplication<Application>()
+        val runtime = LocalJreManager.runtimeById(s.selectedRuntimeId)
+        val coreName = s.core.removeSuffix("-${s.onlineGameVersion}.jar").ifBlank { "server" }
+        if (s.localInstanceStorage == InstanceStorage.PUBLIC && placement.storage == InstanceStorage.PRIVATE) {
+            // 未拿到「所有文件访问」：不阻断开服，静默降到私有并告知一句
+            _message.tryEmit("未获得公共目录权限，本次实例已建在应用私有目录")
+        }
+        val meta = LocalInstanceMeta(
+            name = s.name,
+            directory = placement.dirName,
+            runtimeId = runtime.id,
+            javaMajor = runtime.javaMajor,
+            abi = LocalJreManager.currentAbi(),
+            minMemMb = s.minM,
+            maxMemMb = s.maxM,
+            jvmArgs = s.args.trim(),
+            useSerialGc = s.localUseSerialGc,
+            keepAlive = s.localKeepAlive,
+            storage = placement.storage.key,
+            // 创建时没改过全局默认（内存/参数）→ 标记为跟随，以后改全局不用逐实例改
+            inheritGlobal = s.minM == global.localMinMemMb &&
+                s.maxM == global.localMaxMemMb &&
+                s.args.trim() == global.localJvmArgs.trim(),
+            motd = s.name,
+        )
+        _state.update {
+            it.copy(
+                localInstanceStorage = placement.storage,
+                creationLogs = it.creationLogs +
+                    CreationLog("实例目录：${LocalStorage.displayPath(context, placement.dir)}", null),
+            )
+        }
+        LocalCoreInstaller(repository).installFromUrls(
+            urls = buildList {
+                add(s.coreUrl to s.coreSha256)
+                s.coreMirrors.forEach { mirror -> add(mirror.url to (mirror.sha256 ?: s.coreSha256)) }
+            },
+            core = coreName,
+            version = s.onlineGameVersion,
+            serverDir = placement.dir,
+            meta = meta,
+            agreeEula = s.ignoreEula,
+        ) { p ->
+            _state.update { it.copy(creationProgress = (p * 100.0).coerceIn(0.0, 100.0)) }
+        }.getOrThrow().let { (_, finalMeta) ->
+            AppLogger.i("Create", "本机实例创建完成：${finalMeta.directory}")
+            _state.update {
+                it.copy(
+                    submitting = false,
+                    creating = false,
+                    creationProgress = 100.0,
+                    success = true,
+                    createdDirName = finalMeta.directory,
+                )
             }
         }
     }
@@ -944,6 +954,7 @@ class CreateInstanceViewModel(
         val client = CreationProgressClient(
             baseUrl = repository.baseUrl,
             apiKey = repository.apiKey,
+            trustedCertificates = repository.trustedCertificates,
             serverId = serverId,
         ) { id, message, progress ->
             if (id != serverId) return@CreationProgressClient

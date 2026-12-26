@@ -4,6 +4,9 @@ import android.content.Context
 import com.wludy.rolithax.launcher.data.AppSettings
 import com.wludy.rolithax.launcher.data.SettingsStore
 import com.wludy.rolithax.launcher.localengine.NativeVm
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -44,7 +47,10 @@ class LocalServerManager(
 
     /** 是否已开启增强模式（设置开关 + Shizuku 已授权就绪）。 */
     suspend fun enhancedReady(): Boolean {
-        val settings = runCatching { settingsStore.settingsFlow.first() }.getOrDefault(AppSettings())
+        val settings = runCatching { settingsStore.settingsFlow.first() }.getOrElse {
+            if (it is CancellationException) throw it
+            AppSettings()
+        }
         return settings.localUseShizuku && ShizukuController.isReady()
     }
 
@@ -55,7 +61,17 @@ class LocalServerManager(
      * 增强模式下会直接以该路径为工作目录跑，不再复制到 `/data/local/tmp`。
      * 失败原因以 [Result.failure] 返回，消息可直接展示给用户。
      */
-    suspend fun start(dirName: String, agreeEula: Boolean = false): Result<Unit> {
+    suspend fun start(dirName: String, agreeEula: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            LocalInstanceAccess.write(dirName) { startReserved(dirName, agreeEula) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    private suspend fun startReserved(dirName: String, agreeEula: Boolean): Result<Unit> {
         if (running.value || LocalServerRuntime.isStarting()) {
             return Result.failure(IllegalStateException("已有本机服务端在运行，请先停止后再启动"))
         }
@@ -93,7 +109,7 @@ class LocalServerManager(
                 ),
             )
         }
-        val settings = runCatching { settingsStore.settingsFlow.first() }.getOrDefault(AppSettings())
+        val settings = settingsStore.settingsFlow.first()
         val useExec = settings.localUseShizuku && ShizukuController.isReady()
         // 进程内 JVM 无法在进程内重建：仅走基线且已创建过 JVM 时拦截（exec 模式不受此限）
         if (!useExec && NativeVm.isJvmCreated()) {
@@ -102,7 +118,7 @@ class LocalServerManager(
             )
         }
         // 启动前补全实例文件（幂等、不覆盖用户改动），拿最新的展示名/内存等
-        val completed = ServerFiles.complete(serverDir, meta).getOrElse { meta }
+        val completed = ServerFiles.complete(serverDir, meta).getOrThrow()
         val eula = File(serverDir, ServerFiles.EULA_NAME)
         runCatching {
             val terms = Properties()
@@ -110,7 +126,7 @@ class LocalServerManager(
             if (!terms.getProperty("eula").toBoolean()) {
                 if (!agreeEula) throw LocalEulaRequired()
                 terms.setProperty("eula", "true")
-                eula.outputStream().use { terms.store(it, null) }
+                eula.replaceContents { file -> file.outputStream().use { terms.store(it, null) } }
             }
         }.getOrElse { return Result.failure(it) }
         // 跟随全局的实例：启时以「本机运行时与开服设置」的全局默认现算（改全局参数不用逐个改实例）

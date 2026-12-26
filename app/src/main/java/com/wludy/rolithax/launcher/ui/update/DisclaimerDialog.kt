@@ -15,14 +15,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wludy.rolithax.launcher.data.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 免责协议全文（与仓库根目录 DISCLAIMER.txt 保持一致）。
@@ -76,13 +79,10 @@ internal val DISCLAIMER_TEXT = """
  * 弹窗位于独立窗口（Haze 取不到主窗口背景），因此保持 Material 默认容器。
  */
 @Composable
-fun DisclaimerDialog(
-    settings: AppSettings,
-    onAccept: () -> Unit,
-) {
-    if (settings.disclaimerAccepted) return
-
-    // 5 秒倒计时，结束后才允许确认
+fun DisclaimerDialog(onAccept: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(5) }
     LaunchedEffect(Unit) {
         while (countdown > 0) {
@@ -114,16 +114,31 @@ fun DisclaimerDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "请仔细阅读以上声明。",
+                    text = if (saveFailed) "保存失败，请检查存储空间后重试。" else "请仔细阅读以上声明。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (saveFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = onAccept,
-                enabled = countdown <= 0,
+                onClick = {
+                    if (saving) return@TextButton
+                    saving = true
+                    saveFailed = false
+                    scope.launch {
+                        try {
+                            onAccept()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            saveFailed = true
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+                enabled = countdown <= 0 && !saving,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(

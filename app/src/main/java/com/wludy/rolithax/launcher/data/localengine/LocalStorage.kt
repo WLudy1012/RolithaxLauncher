@@ -127,14 +127,15 @@ object LocalStorage {
      * 个别 ROM 上按包跳转的入口不存在，调用方需对 ActivityNotFoundException 兜底后
      * 再试 [publicStorageSettingsFallbackIntent]。
      */
-    fun publicStorageSettingsIntent(context: Context): Intent = Intent(
-        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-        Uri.parse("package:${context.packageName}"),
-    )
+    fun publicStorageSettingsIntent(context: Context): Intent {
+        val action = if (Build.VERSION.SDK_INT >= 30) Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+            else Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        return Intent(action, Uri.parse("package:${context.packageName}"))
+    }
 
     /** 兜底：不指定包的「所有文件访问」总页面（API 30+）。 */
     fun publicStorageSettingsFallbackIntent(): Intent =
-        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        Intent(if (Build.VERSION.SDK_INT >= 30) Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION else Settings.ACTION_SETTINGS)
 
     /** 目录名消毒：只保留字母/数字/下划线/点/连字符、中文，其它字符用 `_` 代替。结果幂等且不超过 48 字符。 */
     fun sanitizeName(name: String): String {
@@ -213,18 +214,23 @@ object LocalStorage {
 
     /** 目录名是否已在任一根目录下被占用。 */
     fun existsServerDir(context: Context, dirName: String): Boolean =
-        InstanceStorage.entries.any { serverDir(context, dirName, it).isDirectory }
+        InstanceStorage.entries.any { serverDir(context, dirName, it).exists() }
 
     /** 按目录名解析实例目录（找不到返回 null；同名时私有优先，与历史行为一致）。 */
     fun resolveServerDir(context: Context, dirName: String): Pair<InstanceStorage, File>? {
-        if (dirName == "." || dirName == "..") return null
-        val safe = sanitizeName(dirName)
-        // 目录名可能被消毒改写（如用户手建的奇怪目录），故按原始名与消毒名各试一次
-        return sequenceOf(dirName, safe).distinct().firstOrNull { candidate ->
-            candidate.isNotBlank() && candidate != "." && candidate != ".." && !candidate.contains(File.separator)
-        }?.let { name ->
-            InstanceStorage.entries.firstOrNull { serverDir(context, name, it).isDirectory }?.let { it to serverDir(context, name, it) }
+        for (storage in InstanceStorage.entries) {
+            val dir = existingChild(serversDir(context, storage), dirName)
+            if (dir != null) return storage to dir
         }
+        return null
+    }
+
+    internal fun existingChild(base: File, dirName: String): File? {
+        if (dirName.isBlank() || dirName.startsWith('.') || '/' in dirName || '\\' in dirName || '\u0000' in dirName) return null
+        return runCatching {
+            val dir = File(base.canonicalFile, dirName)
+            dir.takeIf { it.isDirectory && it == it.canonicalFile }
+        }.getOrNull()
     }
 
     /** 展示用的路径：私有目录给相对路径，公共目录给绝对路径（用户能在文件管理器里找到）。 */

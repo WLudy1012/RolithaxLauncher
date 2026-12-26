@@ -1,28 +1,20 @@
 package com.wludy.rolithax.launcher
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,7 +32,6 @@ import com.wludy.rolithax.launcher.ui.update.CrashReportDialog
 import com.wludy.rolithax.launcher.ui.update.DisclaimerDialog
 import com.wludy.rolithax.launcher.ui.update.UpdateHost
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -65,9 +56,8 @@ class MainActivity : ComponentActivity() {
 
         val app = application as RolithaxApplication
         setContent {
-            // 用 nullable 初始值区分"尚未加载"与"已加载"：免责协议必须等 DataStore
-            // 首次真实值落盘后再渲染，避免非初次打开时 disclaimerAccepted 一闪而过。
             val settingsState by app.container.settings.collectAsStateWithLifecycle()
+            val readFailed by app.container.startupSettings.readFailed.collectAsStateWithLifecycle()
             val storageReady by androidx.compose.runtime.produceState(false, app.container) {
                 app.container.localStorageReady.await()
                 value = true
@@ -93,25 +83,11 @@ class MainActivity : ComponentActivity() {
                 }
                 onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
-            val scope = rememberCoroutineScope()
-            val context = LocalContext.current
             val navController = rememberNavController()
-
-            // Android 13+ 请求通知权限（用于服务器启停状态通知）
-            val notificationPermissionLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission(),
-            ) { }
-            LaunchedEffect(Unit) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-
-            LaunchedEffect(storageReady, settingsState?.onboarded, pendingRef.value) {
+            val canNavigate = storageReady && settings.disclaimerAccepted
+            LaunchedEffect(canNavigate, settings.onboarded, pendingRef.value) {
                 val ref = pendingRef.value
-                if (ref != null && storageReady && settingsState?.onboarded == true) {
+                if (ref != null && canNavigate && settings.onboarded) {
                     navController.currentBackStackEntryFlow.first()
                     navController.navigate(Routes.console(ref)) {
                         launchSingleTop = true
@@ -130,21 +106,27 @@ class MainActivity : ComponentActivity() {
             RolithaxTheme(darkTheme = darkTheme, themeConfig = themeConfig) {
                 // 背景层注册为模糊源：各页面 Scaffold 保持透明，玻璃面板实时模糊其后方背景
                 GlassHost(config = themeConfig, modifier = Modifier.fillMaxSize()) {
-                    if (settingsState != null && storageReady) {
+                    if (canNavigate) {
                         AppNavHost(settings = settings, navController = navController)
+                        if (settings.onboarded) {
+                            UpdateHost()
+                            CrashReportDialog()
+                        }
                     }
-                    // 全局更新弹窗：启动自动检查 + 手动检查结果都走这里
-                    UpdateHost()
-                    // 崩溃报告弹窗：上次会话发生未捕获异常时展示
-                    CrashReportDialog()
-                    // 首次开屏免责协议：5 秒后可确认，同意后持久化（仅真实加载后渲染）
-                    if (settingsState != null) {
-                        DisclaimerDialog(
-                            settings = settingsState!!,
-                            onAccept = {
-                                scope.launch { app.container.settingsStore.acceptDisclaimer() }
+                    if (readFailed) {
+                        AlertDialog(
+                            onDismissRequest = {},
+                            title = { Text("无法读取应用设置") },
+                            text = { Text("原有设置已保留。请检查设备存储空间后重试。") },
+                            confirmButton = {
+                                TextButton(onClick = app.container.startupSettings::retry) { Text("重试") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { finish() }) { Text("退出") }
                             },
                         )
+                    } else if (settingsState != null && !settings.disclaimerAccepted) {
+                        DisclaimerDialog(onAccept = app.container.settingsStore::acceptDisclaimer)
                     }
                 }
             }

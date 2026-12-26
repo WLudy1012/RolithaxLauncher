@@ -244,13 +244,6 @@ fun WelcomeScreen(onStart: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Text(
-                text = "使用前仍需阅读并接受第三方免责声明。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

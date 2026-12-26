@@ -1,9 +1,10 @@
 package com.wludy.rolithax.launcher.data.localengine
 
+import com.wludy.rolithax.launcher.data.remote.readCancellable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -54,22 +55,18 @@ object LocalDownloader {
         require(expected.length == expectedLength && expected.matches(Regex("[0-9a-f]+"))) { "缺少有效摘要，拒绝安装制品" }
         val requestUrl = Request.Builder().url(url).build().url
         if (allowedHosts != null) requireAllowedUrl(requestUrl, allowedHosts)
-        val request = Request.Builder().url(requestUrl).build()
-        val partial = File(target.parentFile ?: File("."), "${target.name}.part")
-        partial.delete()
-        var lastError: Throwable? = null
+        val directory = requireNotNull(target.absoluteFile.parentFile)
+        check(directory.isDirectory || directory.mkdirs()) { "无法创建下载目录" }
+        require(!target.exists() || target.isFile) { "下载目标不是普通文件" }
+        val partial = File.createTempFile(".rolithax-", ".part", directory)
         try {
             repeat(3) { attempt ->
                 try {
-                    val response = when {
-                        !followRedirects -> redirectSafeClient.newCall(request).execute()
-                        allowedHosts != null -> executeAllowed(requestUrl, allowedHosts)
-                        else -> client.newCall(request).execute()
-                    }
-                    response.use {
+                    readResponse(requestUrl, allowedHosts, followRedirects) { response ->
                         if (!response.isSuccessful) {
                             val retryable = response.code == 429 || response.code in 500..599
-                            throw IllegalStateException(if (retryable) "HTTP ${response.code}（可重试）" else "HTTP ${response.code}")
+                            if (retryable) throw RetryableResponse(response.code)
+                            throw IllegalStateException("HTTP ${response.code}")
                         }
                         val body = response.body ?: throw IllegalStateException("响应为空")
                         // CNB raw 等源可能以 chunked 返回（没有 Content-Length），用调用方给的提示值支撑进度与完整性检查
@@ -77,7 +74,6 @@ object LocalDownloader {
                         val total = if (declared > 0) declared else totalBytesHint
                         if (maxBytes != null && total > maxBytes) throw IllegalStateException("下载文件超过大小限制")
                         val digest = MessageDigest.getInstance(algorithm)
-                        target.parentFile?.mkdirs()
                         body.byteStream().use { input ->
                             partial.outputStream().use { output ->
                                 val buf = ByteArray(64 * 1024)
@@ -102,22 +98,18 @@ object LocalDownloader {
                         val actual = digest.digest().joinToString("") { "%02x".format(it) }
                         if (actual != expected) throw IllegalStateException("$algorithm 校验失败")
                     }
-                    if (target.exists() && !target.delete()) throw IllegalStateException("无法替换旧制品")
-                    if (!partial.renameTo(target)) throw IllegalStateException("无法提交已校验制品")
+                    ensureActive()
+                    check(partial.renameTo(target)) { "无法提交已校验制品，原文件已保留" }
                     return@withContext target
-                } catch (error: Throwable) {
-                    lastError = error
-                    partial.delete()
-                    val retryable = error.message?.contains("可重试") == true
-                    if (!retryable || attempt == 2) throw error
+                } catch (error: RetryableResponse) {
+                    if (attempt == 2) throw error
                     delay(500L * (attempt + 1))
                 }
             }
-        } catch (error: Throwable) {
+            error("下载失败")
+        } finally {
             partial.delete()
-            throw error
         }
-        throw lastError ?: IllegalStateException("下载失败")
     }
 
     /**
@@ -129,33 +121,45 @@ object LocalDownloader {
             runCatching {
                 val requestUrl = Request.Builder().url(url).head().build().url
                 if (allowedHosts != null) requireAllowedUrl(requestUrl, allowedHosts)
-                // 用 HEAD 探测，不能复用 GET 路径，否则会为了读长度把整个归档下载一遍
-                val response = if (allowedHosts != null) {
-                    executeAllowed(requestUrl, allowedHosts, head = true)
-                } else {
-                    client.newCall(Request.Builder().url(requestUrl).head().build()).execute()
-                }
-                response.use {
-                    if (!it.isSuccessful) return@use 0L
+                readResponse(requestUrl, allowedHosts, head = true) {
+                    if (!it.isSuccessful) return@readResponse 0L
                     it.header("Content-Length")?.toLongOrNull()?.takeIf { length -> length > 0 } ?: 0L
                 }
-            }.getOrDefault(0L)
+            }.getOrElse {
+                ensureActive()
+                0L
+            }
         }
 
-    private fun executeAllowed(initialUrl: HttpUrl, allowedHosts: Set<String>, head: Boolean = false): Response {
+    private class RetryableResponse(code: Int) : IllegalStateException("HTTP $code")
+
+    private suspend fun <T : Any> readResponse(
+        initialUrl: HttpUrl,
+        allowedHosts: Set<String>?,
+        followRedirects: Boolean = true,
+        head: Boolean = false,
+        read: (Response) -> T,
+    ): T {
+        val manualRedirects = followRedirects && allowedHosts != null
+        val http = if (manualRedirects || !followRedirects) redirectSafeClient else client
         var url = initialUrl
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
             val builder = Request.Builder().url(url)
             if (head) builder.head()
-            val response = redirectSafeClient.newCall(builder.build()).execute()
-            if (response.code !in REDIRECT_CODES) return response
-            val target = response.header("Location")?.let(response.request.url::resolve)
-            response.close()
-            if (redirectCount == MAX_REDIRECTS || target == null) throw IllegalStateException("下载重定向无效或次数过多")
-            requireAllowedUrl(target, allowedHosts)
-            url = target
+            val call = http.newCall(builder.build())
+            var redirect: HttpUrl? = null
+            val result = call.readCancellable { response ->
+                if (manualRedirects && response.code in REDIRECT_CODES) {
+                    val next = response.header("Location")?.let(response.request.url::resolve)
+                    check(redirectCount < MAX_REDIRECTS && next != null) { "下载重定向无效或次数过多" }
+                    requireAllowedUrl(next, requireNotNull(allowedHosts))
+                    redirect = next
+                    null
+                } else read(response)
+            }
+            url = redirect ?: return requireNotNull(result)
         }
-        throw IllegalStateException("下载重定向次数过多")
+        error("下载重定向次数过多")
     }
 
     private fun requireAllowedUrl(url: HttpUrl, allowedHosts: Set<String>) {

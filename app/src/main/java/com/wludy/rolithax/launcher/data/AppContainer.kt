@@ -14,16 +14,11 @@ import com.wludy.rolithax.launcher.data.resources.ResourceRepository
 import com.wludy.rolithax.launcher.data.resources.ResourceTranslatorFactory
 import com.wludy.rolithax.launcher.data.resources.UnifiedResourceProvider
 import com.wludy.rolithax.launcher.data.resources.fetchCurseForgePublicToken
-import java.io.IOException
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.stateIn
 import com.wludy.rolithax.launcher.data.localengine.LocalStorage
 
 /** 简易手动依赖注入容器。 */
@@ -33,12 +28,10 @@ class AppContainer(context: Context) {
 
     val settingsStore = SettingsStore(appContext)
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val settings = settingsStore.settingsFlow.catch { error ->
-        if (error !is IOException) throw error
-        AppLogger.w("Settings", "启动时无法读取设置", error)
-        emit(AppSettings())
-    }.flowOn(Dispatchers.IO)
-        .stateIn(appScope, SharingStarted.Eagerly, null)
+    internal val startupSettings = StartupSettings(appScope, settingsStore.settingsFlow) { error ->
+        AppLogger.w("Settings", "无法读取设置", error)
+    }
+    val settings = startupSettings.current
     val localStorageReady = appScope.async { LocalStorage.migrateRootName(appContext) }
 
     val panelRepository by lazy { com.wludy.rolithax.launcher.data.panels.PanelRepository(appContext) }

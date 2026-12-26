@@ -68,6 +68,10 @@ class InstanceRepository {
     var apiKey: String = ""
         private set
 
+    @Volatile
+    var trustedCertificates: Map<String, String> = emptyMap()
+        private set
+
     val isConfigured: Boolean get() = api != null && baseUrl.isNotBlank()
 
     /**
@@ -76,30 +80,38 @@ class InstanceRepository {
      * 配置未变化时直接早退：心跳（每 5 秒）等调用方会重复调用本方法，
      * 无条件重建 Retrofit/OkHttpClient 会丢弃连接池与线程资源，造成周期性卡顿。
      */
-    fun configure(baseUrl: String, apiKey: String, allowHttp: Boolean = false) {
+    @Synchronized
+    fun configure(
+        baseUrl: String,
+        apiKey: String,
+        allowHttp: Boolean = false,
+        trustedCertificates: Map<String, String> = emptyMap(),
+    ) {
         val normalized = ApiClient.normalizeDaemonUrl(baseUrl, allowHttp)
         val trimmedKey = apiKey.trim()
-        if (api != null && normalized == this.baseUrl && trimmedKey == this.apiKey) return
+        if (api != null && normalized == this.baseUrl && trimmedKey == this.apiKey &&
+            trustedCertificates == this.trustedCertificates) return
         closeResources()
         this.baseUrl = normalized
         this.apiKey = trimmedKey
-        if (normalized.isBlank()) {
-            this.api = null
-            return
-        }
-        val connection = ApiClient.buildDaemonConnection(normalized, this.apiKey)
+        this.trustedCertificates = trustedCertificates
+        this.api = null
+        if (normalized.isBlank()) return
+        val connection = ApiClient.buildDaemonConnection(normalized, this.apiKey, trustedCertificates)
         this.api = connection.api
         this.httpClient = connection.client
         this.sharedConnection = SharedDaemonConnection(normalized, this.apiKey, connection.client)
-        AppLogger.i("Repository", "configure: ${normalized.trimEnd('/')} allowHttp=$allowHttp")
+        AppLogger.d("Repository", "已更新 Daemon 连接，允许 HTTP=$allowHttp")
     }
 
     /** 关闭本 Daemon 的 Hub、OkHttp 调度器、连接池和缓存。 */
+    @Synchronized
     fun close() {
         closeResources()
         api = null
         baseUrl = ""
         apiKey = ""
+        trustedCertificates = emptyMap()
     }
 
     private fun closeResources() {
@@ -425,7 +437,7 @@ class InstanceRepository {
     /** 创建系统负载监视客户端(订阅 /api/hubs/system 的 ReceiveSystemStats)。 */
     fun createSystemMonitorClient(
         onStats: (com.wludy.rolithax.launcher.data.model.NodeStatsPayload) -> Unit,
-    ): SystemMonitorClient = SystemMonitorClient(baseUrl, apiKey, onStats)
+    ): SystemMonitorClient = SystemMonitorClient(baseUrl, apiKey, trustedCertificates, onStats)
         .also { hubClients += it }
 
     // ---------------------------------------------------------------- 实例图标
