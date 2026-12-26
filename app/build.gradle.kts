@@ -89,13 +89,6 @@ android {
         buildConfig = true
     }
 
-    lint {
-        // 已知可接受告警（trust-all SSL 仅用于连自建 Daemon、启动图标形状/主题色、
-        // 依赖有新版提示等）已记入 baseline，使 ./gradlew check 可通过并只暴露新增问题。
-        // 重新生成：./gradlew updateLintBaseline
-        baseline = file("lint-baseline.xml")
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -112,7 +105,7 @@ android {
 
 dependencies {
     implementation(project(":shared"))
-    implementation("io.ktor:ktor-client-okhttp:2.3.13")
+    implementation(libs.ktor.client.okhttp)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.coil.compose)
@@ -146,8 +139,8 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     testImplementation(libs.junit)
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.okhttp.tls)
 
     // 本机开服：解压 Android JRE 归档
     implementation(libs.xz)
