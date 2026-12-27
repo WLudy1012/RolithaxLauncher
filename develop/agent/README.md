@@ -24,6 +24,7 @@
 | [`security.md`](security.md) | 凭据保护、HTTPS、日志、下载校验、备份和权限边界 |
 | [`delivery.md`](delivery.md) | 代码风格、提交、验证、GitHub/CNB 工作流与版本规则 |
 | [`history.md`](history.md) | 重要演进、当前实现依据和已知外部验收边界 |
+| [2026 年 12 月项目审计](audit-2026-12.md) | 跨仓库修复记录、验证结果与外部验收范围 |
 
 ## 更新资料的规则
 

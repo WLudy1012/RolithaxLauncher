@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1116,7 +1117,7 @@ private fun MemoryField(
     // 本地文本态：允许清空/输入中间态（如 "1."），只有合法正数才写回父级，
     // 修复"数字仅剩一位时无法删除"的问题
     var text by remember { mutableStateOf(formatMemory(valueMb, unit)) }
-    var lastValueMb by remember { mutableStateOf(valueMb) }
+    var lastValueMb by remember { mutableIntStateOf(valueMb) }
     // 仅在单位切换或表单明确重置时同步，避免输入小数时被父级数值更新打断
     LaunchedEffect(unit, resetGeneration) {
         text = formatMemory(valueMb, unit)

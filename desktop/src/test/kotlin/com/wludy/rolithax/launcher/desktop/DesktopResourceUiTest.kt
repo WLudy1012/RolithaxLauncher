@@ -189,4 +189,38 @@ class DesktopResourceUiTest {
         compose.onNodeWithText("重试加载详情").assertExists()
         compose.onNodeWithText("从安装清单移除").assertDoesNotExist()
     }
+
+    @Test
+    fun resourceListShowsMcimProviderOptionExplanationAndAllowsNonModTypes() {
+        val plugin = project("luckperms", "LuckPerms", type = "plugin", providerId = "modrinth")
+        val state = resourceState().copy(
+            resourceProviderId = "mcim",
+            resourceType = "plugin",
+            resourceProjects = listOf(plugin),
+            resourceHasSearched = true,
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("来源：MCIM 国内镜像").assertExists()
+        compose.onNodeWithText("类型：插件").assertExists()
+        compose.onNodeWithText("来源：MCIM 国内镜像（按 Modrinth / CurseForge 归源） · 仅显示服务端可用项").assertExists()
+        compose.onNodeWithText("搜索只走国内镜像接口", substring = true).assertExists()
+        compose.onNodeWithText("CurseForge v1 镜像仅模组", substring = true).assertExists()
+        // 结果仍按 canonical provider 展示，说明 mcim 只是搜索来源。
+        compose.onNodeWithText("作者：作者-luckperms · Modrinth · 下载 1200").assertExists()
+        compose.onNodeWithText("LuckPerms").assertExists()
+        compose.onNodeWithText("插件").assertExists()
+    }
+
+    @Test
+    fun providerDropdownOffersMcimDomesticMirror() {
+        val state = resourceState().copy(resourceHasSearched = true, resourceProjects = emptyList())
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) } }
+
+        compose.onNodeWithText("来源：全部来源").performClick()
+        compose.onNodeWithText("MCIM 国内镜像").assertExists()
+        compose.onNodeWithText("Modrinth").assertExists()
+        compose.onNodeWithText("CurseForge").assertExists()
+        compose.onNodeWithText("MCIM 国内镜像是独立来源", substring = true).assertExists()
+    }
 }

@@ -8,15 +8,19 @@ import kotlinx.coroutines.coroutineScope
 internal const val ALL_PROVIDERS_ID = "all"
 
 /**
- * 聚合 Modrinth / CurseForge 搜索：并行取首批结果、按 slug/名称去重并交替排序，
+ * 聚合 canonical 来源 Modrinth / CurseForge 搜索：并行取首批结果、按 slug/名称去重并交替排序，
  * 让不同来源都有机会出现在前面。分页采用一次性首批窗口，避免两个独立游标拼页错位。
+ *
+ * 两个来源内部已各自带 MCIM 镜像回退；MCIM 国内镜像只作为独立来源供用户显式选择，不参与
+ * “全部来源”聚合：它返回的项目已归属 modrinth / curseforge，纳入聚合会重复请求镜像，也会与
+ * 桌面/共享端“all 只聚合两个 canonical 来源”的行为不一致。
  */
 class UnifiedResourceProvider(
     providers: List<ResourceProvider>,
     private val perProviderLimit: Int = 30,
 ) : ResourceProvider {
     override val id = ALL_PROVIDERS_ID
-    private val sources = providers.filter { it.id != ALL_PROVIDERS_ID }
+    private val sources = providers.filter { it.id != ALL_PROVIDERS_ID && it.id != MCIM_PROVIDER_ID }
 
     private fun activeProviders(type: String): List<ResourceProvider> = sources.filter { provider ->
         provider.id != CURSEFORGE_PROVIDER_ID || type == "mod"

@@ -117,19 +117,7 @@ public sealed partial class MainWindow : Window
     private async void Initialize(object sender, RoutedEventArgs args)
     {
         Root.Loaded -= Initialize;
-        await RunAsync(async () =>
-        {
-            try
-            {
-                saved = await Task.Run(ConnectionStore.Load);
-            }
-            catch
-            {
-                savedAvailable = false;
-                throw new DaemonException("无法读取已保存的连接。请检查当前 Windows 用户及连接配置。");
-            }
-            Render();
-        });
+        await RunAsync(LoadConnectionsAsync);
         // 开发构建（0.0.0）不自动检查更新，避免本地调试时反复弹窗；发布构建自动检查。
         // 等窗口完成首帧布局后再检查，避免 ContentDialog 在 XamlRoot 就绪前抛错。
         if (CurrentVersion() != "0.0.0")
@@ -371,7 +359,7 @@ public sealed partial class MainWindow : Window
                 body.Children.Add(PageHeading("概览", "选择已保存的面板，或添加新的连接。",
                     Button("管理连接", () => Navigate("connections"))));
                 var savedRows = Stack();
-                if (!savedAvailable) savedRows.Children.Add(Secondary("无法读取已保存的连接。"));
+                if (!savedAvailable) savedRows.Children.Add(ConnectionReadFailure());
                 foreach (var connection in saved)
                 {
                     var connect = Button("连接", () => RunAsync(async () => { await ConnectAsync(connection); Render(); }),

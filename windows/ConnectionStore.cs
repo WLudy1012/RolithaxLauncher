@@ -4,12 +4,6 @@ using System.Text.Json;
 
 namespace Rolithax.Windows;
 
-internal sealed record DaemonConnection(Guid Id, string Name, string Address, string ApiKey, bool AllowHttp, bool AllowSelfSigned,
-    string Kind = "mslx", string NodeId = "")
-{
-    public bool IsThirdParty => Kind is "mcsl" or "mcsm" or "pterodactyl";
-}
-
 internal sealed class ConnectionStore
 {
     private const int MaxConfigSize = 1024 * 1024;
@@ -23,13 +17,17 @@ internal sealed class ConnectionStore
 
     public static List<DaemonConnection> Load()
     {
-        if (!File.Exists(FilePath))
-            return [];
-        var data = ProtectedData.Unprotect(ReadBoundedFile(FilePath), null, DataProtectionScope.CurrentUser);
+        byte[] encrypted;
+        try { encrypted = ReadBoundedFile(FilePath); }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        var data = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
         try
         {
-            return JsonSerializer.Deserialize<List<DaemonConnection>>(data, Json)
+            var connections = JsonSerializer.Deserialize<List<DaemonConnection>>(data, Json)
                 ?? throw new InvalidDataException("连接配置为空。");
+            DaemonConnection.ValidateSaved(connections);
+            return connections;
         }
         finally
         {
@@ -39,6 +37,7 @@ internal sealed class ConnectionStore
 
     public static void Save(IReadOnlyList<DaemonConnection> connections)
     {
+        DaemonConnection.ValidateSaved(connections);
         Directory.CreateDirectory(Folder);
         var data = JsonSerializer.SerializeToUtf8Bytes(connections, Json);
         var temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";

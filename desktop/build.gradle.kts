@@ -15,7 +15,7 @@ dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
-    implementation("io.ktor:ktor-client-cio:2.3.13")
+    implementation(libs.ktor.client.cio)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.github.javakeyring:java-keyring:1.0.4")
     runtimeOnly("net.java.dev.jna:jna-platform:5.15.0")

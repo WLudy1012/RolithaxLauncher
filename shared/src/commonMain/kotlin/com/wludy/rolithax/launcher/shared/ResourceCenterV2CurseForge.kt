@@ -37,13 +37,31 @@ private fun curseForgeHttpReason(route: CurseForgeRoute, status: Int): String = 
  * CurseForge 来源：不需要用户配置私有 Key。先用 MSLAPI 公共令牌走 MCIM 镜像，
  * 失败回退官方 API（同一公共令牌仅放 `x-api-key` 请求头，不写日志/错误文案）。
  * 公共令牌 401/403 时失效缓存，并用新令牌重试一次。
+ * `mcim` 国内来源只调用 [searchMirror]，仅走 MCIM 镜像、不回退官方 API。
  */
 internal class CurseForgeV2Remote(
     private val client: HttpClient,
     private val json: Json,
     private val tokens: CurseForgeTokenSource,
 ) {
-    suspend fun search(query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> {
+    suspend fun search(query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
+        searchWithRoutes(CurseForgeRoute.values().toList(), null, query, gameVersion, loader, limit)
+
+    /**
+     * 仅走 MCIM CurseForge v1 镜像搜索（`mcim` 国内来源专用），失败不回退官方 API。
+     * 仍沿用 MSLAPI 公共令牌与 401/403 失效缓存后重试一次的逻辑，不发送用户个人 Key。
+     */
+    suspend fun searchMirror(query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
+        searchWithRoutes(listOf(CurseForgeRoute.MIRROR), MCIM_CURSEFORGE_ROUTE_LABEL, query, gameVersion, loader, limit)
+
+    private suspend fun searchWithRoutes(
+        routes: List<CurseForgeRoute>,
+        routeLabel: String?,
+        query: String,
+        gameVersion: String,
+        loader: String,
+        limit: Int,
+    ): List<ResourceProject> {
         val pageSize = limit.coerceIn(1, CF_MAX_FILES_PAGE)
         val params = buildList {
             add("sortField" to "2")
@@ -58,9 +76,9 @@ internal class CurseForgeV2Remote(
             add("index" to "0")
             add("pageSize" to pageSize.toString())
         }
-        val body = withFallback(notFoundIsFinal = false) { route, token ->
-            get(route, token, "mods/search", params)
-        } as? JsonObject ?: throw ResourceClientException("CurseForge 响应格式无效")
+        val body = withFallback(routes = routes, routeLabel = routeLabel, notFoundIsFinal = false) { route, token ->
+            get(route, token, "mods/search", params, routeLabel)
+        } as? JsonObject ?: throw ResourceClientException("${routeLabel ?: "CurseForge "}响应格式无效")
         return body.objects("data").mapNotNull(::parseCurseForgeProject)
     }
 
@@ -129,10 +147,11 @@ internal class CurseForgeV2Remote(
         token: String,
         path: String,
         query: List<Pair<String, String>> = emptyList(),
+        routeLabel: String? = null,
     ): JsonElement = client.resourceGetJson(
         url = route.baseUrl + path,
         json = json,
-        routeLabel = route.label,
+        routeLabel = routeLabel ?: route.label,
         query = query,
         headers = mapOf("x-api-key" to token),
         reasonForStatus = { status -> curseForgeHttpReason(route, status) },
@@ -140,6 +159,8 @@ internal class CurseForgeV2Remote(
 
     private suspend fun <T> withFallback(
         notFoundIsFinal: Boolean = true,
+        routes: List<CurseForgeRoute> = CurseForgeRoute.values().toList(),
+        routeLabel: String? = null,
         block: suspend (route: CurseForgeRoute, token: String) -> T,
     ): T {
         val failures = mutableListOf<String>()
@@ -156,7 +177,7 @@ internal class CurseForgeV2Remote(
             val current = fetched
             token = current
             var unauthorized = false
-            for (route in CurseForgeRoute.values()) {
+            for (route in routes) {
                 try {
                     return block(route, current)
                 } catch (cancel: CancellationException) {
@@ -169,7 +190,7 @@ internal class CurseForgeV2Remote(
                         tokens.invalidate(current)
                         unauthorized = true
                     }
-                    failures += error.message?.takeIf { it.isNotBlank() } ?: "${route.label}请求失败"
+                    failures += error.message?.takeIf { it.isNotBlank() } ?: "${routeLabel ?: route.label}请求失败"
                 }
             }
             if (!unauthorized || retriedWithFreshToken) break
@@ -183,9 +204,11 @@ internal class CurseForgeV2Remote(
             token = fresh
         }
         if (sawNotFound && !sawNonNotFoundFailure) {
-            throw CurseForgeAllNotFound(failures.joinToString("；").ifEmpty { "CurseForge 未找到资源（HTTP 404）" })
+            throw CurseForgeAllNotFound(
+                failures.joinToString("；").ifEmpty { "${routeLabel ?: "CurseForge "}未找到资源（HTTP 404）" },
+            )
         }
-        throw ResourceClientException(failures.joinToString("；").ifEmpty { "CurseForge 请求失败" })
+        throw ResourceClientException(failures.joinToString("；").ifEmpty { "${routeLabel ?: "CurseForge "}请求失败" })
     }
 
     private suspend fun fetchToken(failures: MutableList<String>): String? = try {

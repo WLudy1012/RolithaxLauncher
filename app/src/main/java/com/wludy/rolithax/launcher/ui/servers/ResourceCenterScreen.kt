@@ -75,6 +75,7 @@ import androidx.paging.compose.itemKey
 import coil.compose.SubcomposeAsyncImage
 import com.wludy.rolithax.launcher.data.ManagedServer
 import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
+import com.wludy.rolithax.launcher.data.resources.MCIM_PROVIDER_ID
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceIssue
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
@@ -276,7 +277,7 @@ fun ResourceCenterScreen(
             gameVersion = state.browseGameVersion,
             loader = state.browseLoader,
             category = state.category,
-            requiresGameVersionForLoader = state.providerId == "curseforge",
+            requiresGameVersionForLoader = providerRequiresGameVersionForLoader(state.providerId),
             hasOverrides = state.browseFilters != null,
             onApply = {
                 viewModel.setBrowseFilters(it)
@@ -772,7 +773,7 @@ private fun FilterBar(
                     placeholder = { Text("搜索模组、插件或整合包", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     shape = RoundedCornerShape(12.dp),
                 )
-                if (providerId != "curseforge") {
+                if (providerSupportsServerOnlyFilter(providerId)) {
                     FilterChip(
                         selected = serverOnly,
                         onClick = { onServerOnlyChange(!serverOnly) },
@@ -786,7 +787,7 @@ private fun FilterBar(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                resourceCategories.filter { providerId != "curseforge" || it.id == "mod" }.forEach { item ->
+                resourceCategories.filter { providerSupportsCategory(providerId, it.id) }.forEach { item ->
                     FilterChip(
                         selected = category == item.id,
                         onClick = { onCategoryChange(item.id) },
@@ -805,6 +806,12 @@ private fun FilterBar(
             if (providerId == "all") {
                 Text(
                     "“适配服务端”会即时过滤 Modrinth；CurseForge 不按项目级 latestFiles 近似值隐藏，最终在安装解析时按文件级 Client/Server 标签判断。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (providerId == MCIM_PROVIDER_ID) {
+                Text(
+                    "仅搜索走国内 MCIM 镜像，结果项目仍归属 Modrinth / CurseForge，详情、版本、清单与安装沿用既有链路；CurseForge 仅支持模组。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1159,6 +1166,7 @@ private fun typeLabel(type: String): String = when (type) {
 private fun providerLabel(providerId: String?): String = when (providerId?.lowercase()) {
     "curseforge" -> "CurseForge"
     "modrinth" -> "Modrinth"
+    MCIM_PROVIDER_ID -> "MCIM 国内镜像"
     else -> ""
 }
 

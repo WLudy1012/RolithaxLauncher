@@ -56,10 +56,10 @@ fun RolithaxCard(
 @Composable
 fun RolithaxSectionHeader(
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -126,9 +126,9 @@ fun RolithaxEmptyState(
     icon: ImageVector,
     title: String,
     description: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     RolithaxCard(modifier = modifier.fillMaxWidth()) {
         Column(

@@ -426,6 +426,8 @@ class ResourceCenterV2ClientTest {
 
     @Test
     fun aggregateSearchInterleavesAndDeduplicatesAcrossProviders() = runTest {
+        // `all` 仍只聚合 Modrinth 与 CurseForge 两个 canonical 来源（内部各自已含 MCIM 镜像回退）；
+        // MCIM 国内镜像作为独立 `mcim` 来源由下面的 mcim 测试覆盖，`all` 不额外查询镜像。
         var modrinthSearches = 0
         var curseForgeSearches = 0
         val http = HttpClient(MockEngine { request ->
@@ -992,6 +994,402 @@ class ResourceCenterV2ClientTest {
             http.close()
         }
     }
+
+    // -----------------------------------------------------------------------
+    // MCIM 国内镜像来源（mcim）：搜索只走国内接口，结果按 canonical provider 归源
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun mcimModSearchUsesBothDomesticMirrorsWithPublicTokenAndCanonicalProviders() = runTest {
+        var tokenCalls = 0
+        val requests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine { request ->
+            requests += request
+            when {
+                request.url.host == "api.mslmc.cn" && request.url.encodedPath == "/v4/software/cf_token" -> {
+                    tokenCalls++
+                    respond("""{"code":200,"message":"ok","data":"$FAKE_CF_TOKEN_BASE64"}""")
+                }
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" ->
+                    respond(mcimModrinthV2ModHits())
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/search" ->
+                    respond(curseForgeSearchBody())
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val projects = client.search(
+                "rail line", "mod", "1.21.4", "neoforge", providerId = " MCIM ", serverOnly = true,
+            )
+            // 两个镜像的结果按 slug 去重（M3 与 CF 31 同为 example-mod，CF 31 先出现）。
+            assertEquals(listOf("M1", "31", "32"), projects.map { it.id })
+            assertEquals(listOf("modrinth", "curseforge", "curseforge"), projects.map { it.providerId })
+            assertEquals(listOf("mirror-mod", "example-mod", "client-only"), projects.map { it.slug })
+            assertTrue(projects.none { it.providerId == "mcim" }, "mcim 只是搜索来源，结果 providerId 必须规范化为 canonical")
+            val mirrorProject = projects.first()
+            assertEquals("mod", mirrorProject.type)
+            assertEquals("modrinth", mirrorProject.providerId)
+            assertEquals("Mirror Author", mirrorProject.author)
+            assertEquals(500L, mirrorProject.downloads)
+            assertTrue("neoforge" in mirrorProject.loaders)
+            assertEquals(listOf("1.21.4"), mirrorProject.gameVersions)
+            assertFalse(projects.any { it.slug == "client-only-mirror" }, "Modrinth 镜像的 client_only 项目应按 serverOnly 过滤")
+            assertFalse(
+                projects.any { it.slug == "old-mirror" || it.slug == "fabric-mirror" },
+                "镜像可能忽略 facets，返回后仍须按版本/加载器本地过滤",
+            )
+            // CF 项目级 serverCompatible 只是近似值：搜索阶段保留，交由解析器按文件标签判断。
+            assertTrue(projects.any { it.id == "32" && !it.serverCompatible })
+
+            assertEquals(1, tokenCalls)
+            assertEquals(1, requests.count { it.url.encodedPath == "/modrinth/v2/search" })
+            assertEquals(1, requests.count { it.url.encodedPath == "/curseforge/v1/mods/search" })
+            assertTrue(
+                requests.all { it.url.host == "api.mslmc.cn" || it.url.host == "mod.mcimirror.top" },
+                "mcim 搜索不得访问官方 API：${requests.map { it.url }}",
+            )
+            assertFalse(requests.any { it.url.host == "api.modrinth.com" || it.url.host == "api.curseforge.com" })
+
+            val mirrorSearch = requests.single { it.url.encodedPath == "/modrinth/v2/search" }
+            val facets = mirrorSearch.url.parameters["facets"].orEmpty()
+            assertTrue(facets.contains("project_types:mod"), facets)
+            assertTrue(facets.contains("game_versions:1.21.4"), facets)
+            assertTrue(facets.contains("loaders:neoforge"), facets)
+            assertEquals("30", mirrorSearch.url.parameters["limit"])
+
+            val cfSearch = requests.single { it.url.encodedPath == "/curseforge/v1/mods/search" }
+            assertEquals(FAKE_CF_TOKEN, cfSearch.headers["x-api-key"], "沿用 MSLAPI 公共令牌作为 x-api-key")
+            assertEquals("432", cfSearch.url.parameters["gameId"])
+            assertEquals("6", cfSearch.url.parameters["classId"])
+            assertEquals("rail line", cfSearch.url.parameters["searchFilter"])
+            assertEquals("1.21.4", cfSearch.url.parameters["gameVersion"])
+            assertEquals("6", cfSearch.url.parameters["modLoaderType"])
+            assertEquals("0", cfSearch.url.parameters["index"])
+            assertEquals("30", cfSearch.url.parameters["pageSize"])
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimNonModSearchUsesOnlyModrinthMirrorAndAllowsAllSupportedTypes() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine { request ->
+            requests += request
+            when {
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" ->
+                    when (request.url.parameters["query"]) {
+                        "essentials" -> respond(modrinthV2PluginHits())
+                        "pack-query" -> respond(mcimModrinthV2ModpackHits())
+                        "datapack-query" -> respond(mcimModrinthV2DatapackHits())
+                        else -> error("Unexpected mirror query: ${request.url}")
+                    }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val plugins = client.search("essentials", "plugin", "1.21.1", "paper", providerId = "mcim")
+            assertEquals(listOf("P1", "P2", "P5"), plugins.map { it.id })
+            assertTrue(plugins.all { it.providerId == "modrinth" && it.type == "plugin" })
+
+            val packs = client.search("pack-query", "modpack", "1.21.1", "fabric", providerId = "mcim")
+            assertEquals(listOf("MP1"), packs.map { it.id })
+            assertEquals("modrinth", packs.single().providerId)
+            assertEquals("modpack", packs.single().type)
+            assertEquals(listOf("fabric"), packs.single().loaders)
+
+            val datapacks = client.search("datapack-query", "datapack", "1.21.1", "", providerId = "mcim")
+            assertEquals(listOf("D1"), datapacks.map { it.id })
+            assertEquals("modrinth", datapacks.single().providerId)
+            assertEquals("datapack", datapacks.single().type)
+
+            // 非 mod 类型只查 Modrinth v2 镜像：不获取 CF 令牌、不请求 CurseForge 镜像。
+            assertEquals(3, requests.size)
+            assertTrue(
+                requests.all { it.url.host == "mod.mcimirror.top" && it.url.encodedPath == "/modrinth/v2/search" },
+                requests.map { it.url }.toString(),
+            )
+            val packFacets = requests[1].url.parameters["facets"].orEmpty()
+            assertTrue(packFacets.contains("project_types:modpack"), packFacets)
+            assertTrue(packFacets.contains("mrpack_loaders:fabric"), packFacets)
+            val datapackFacets = requests[2].url.parameters["facets"].orEmpty()
+            assertTrue(datapackFacets.contains("project_types:datapack"), datapackFacets)
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimSearchFailsReadablyWithoutOfficialFallbackOrTokenLeak() = runTest {
+        val hosts = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            hosts += request.url.host
+            when (request.url.host) {
+                "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                "mod.mcimirror.top" -> respond("", HttpStatusCode.ServiceUnavailable)
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val error = assertFailsWith<ResourceClientException> {
+                client.search("rail line", "mod", "1.21.4", "neoforge", providerId = "mcim")
+            }
+            val message = error.message.orEmpty()
+            assertTrue(message.contains("MCIM 国内镜像不可用"), message)
+            assertTrue(message.contains("Modrinth：MCIM Modrinth 镜像暂时不可用（HTTP 503）"), message)
+            assertTrue(message.contains("CurseForge：MCIM CurseForge 镜像暂时不可用（HTTP 503）"), message)
+            assertFalse(message.contains(FAKE_CF_TOKEN), message)
+            assertFalse(message.contains(FAKE_CF_TOKEN_BASE64), message)
+            assertTrue(hosts.all { it == "api.mslmc.cn" || it == "mod.mcimirror.top" }, hosts.toString())
+            assertFalse(
+                hosts.any { it == "api.modrinth.com" || it == "api.curseforge.com" },
+                "mcim 失败也不得回退官方 API",
+            )
+
+            hosts.clear()
+            val pluginError = assertFailsWith<ResourceClientException> {
+                client.search("essentials", "plugin", "1.21.1", "paper", providerId = "mcim")
+            }
+            val pluginMessage = pluginError.message.orEmpty()
+            assertTrue(pluginMessage.contains("MCIM 国内镜像不可用"), pluginMessage)
+            assertTrue(pluginMessage.contains("Modrinth：MCIM Modrinth 镜像暂时不可用（HTTP 503）"), pluginMessage)
+            assertEquals(listOf("mod.mcimirror.top"), hosts, "plugin 只查 Modrinth 镜像，不获取 CF 令牌")
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimSearchKeepsWorkingDomesticSourceAndFlagsPartialFailure() = runTest {
+        var mode = "partial-with-results"
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            requests += "${request.url.host}${request.url.encodedPath}"
+            when {
+                request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" -> when (mode) {
+                    "partial-with-results" -> respond("", HttpStatusCode.ServiceUnavailable)
+                    "partial-empty", "all-empty" -> respond("""{"hits":[]}""")
+                    else -> error("Unexpected mode: $mode")
+                }
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/search" -> when (mode) {
+                    "partial-with-results" -> respond(curseForgeSearchBody())
+                    "partial-empty" -> respond("", HttpStatusCode.ServiceUnavailable)
+                    "all-empty" -> respond("""{"data":[],"pagination":{"resultCount":0,"totalCount":0}}""")
+                    else -> error("Unexpected mode: $mode")
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            // 1. Modrinth 镜像失败、CF 镜像成功：保留可用来源结果，不因单边故障丢弃。
+            val projects = client.search("rail line", "mod", "1.21.4", "neoforge", providerId = "mcim")
+            assertEquals(listOf("31", "32"), projects.map { it.id })
+            assertTrue(projects.all { it.providerId == "curseforge" })
+            assertTrue(
+                requests.all { it.startsWith("mod.mcimirror.top") || it.startsWith("api.mslmc.cn") },
+                requests.toString(),
+            )
+
+            // 2. 成功来源为空 + 另一来源失败：必须报“部分不可用”，不能把来源故障谎报成没有匹配资源。
+            requests.clear()
+            mode = "partial-empty"
+            val partial = assertFailsWith<ResourceClientException> {
+                client.search("nothing", "mod", "1.21.4", "neoforge", providerId = "mcim")
+            }
+            val partialMessage = partial.message.orEmpty()
+            assertTrue(partialMessage.contains("部分 MCIM 国内镜像来源不可用"), partialMessage)
+            assertTrue(partialMessage.contains("无法确认是否没有匹配资源"), partialMessage)
+            assertTrue(partialMessage.contains("CurseForge：MCIM CurseForge 镜像暂时不可用（HTTP 503）"), partialMessage)
+            assertFalse(partialMessage.contains("Modrinth："), "Modrinth 成功但为空，不应列入失败来源：$partialMessage")
+            assertTrue(
+                requests.all { it.startsWith("mod.mcimirror.top") || it.startsWith("api.mslmc.cn") },
+                requests.toString(),
+            )
+
+            // 3. 两镜像都成功但都没有命中：正常返回空列表，不抛错。
+            requests.clear()
+            mode = "all-empty"
+            assertTrue(client.search("nothing", "mod", "1.21.4", "neoforge", providerId = "mcim").isEmpty())
+            assertTrue(
+                requests.all { it.startsWith("mod.mcimirror.top") || it.startsWith("api.mslmc.cn") },
+                requests.toString(),
+            )
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimCurseForgeMirrorRotatesPublicTokenWithoutOfficialFallback() = runTest {
+        var tokenCalls = 0
+        val cfKeys = mutableListOf<String?>()
+        val hosts = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            hosts += request.url.host
+            when {
+                request.url.host == "api.mslmc.cn" -> {
+                    val encoded = if (tokenCalls == 0) FAKE_CF_TOKEN_BASE64 else ROTATED_CF_TOKEN_BASE64
+                    tokenCalls++
+                    respond("""{"code":200,"data":"$encoded"}""")
+                }
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" ->
+                    respond("""{"hits":[]}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/search" -> {
+                    cfKeys += request.headers["x-api-key"]
+                    if (request.headers["x-api-key"] == ROTATED_CF_TOKEN) {
+                        respond(curseForgeSearchBody())
+                    } else {
+                        respond("", HttpStatusCode.Unauthorized)
+                    }
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val projects = client.search("rail line", "mod", "1.21.4", "neoforge", providerId = "mcim")
+            assertEquals(listOf("31", "32"), projects.map { it.id })
+            assertEquals(2, tokenCalls, "镜像 401 后应失效公共令牌并重新获取")
+            assertEquals(listOf<String?>(FAKE_CF_TOKEN, ROTATED_CF_TOKEN), cfKeys, "重试时应换用新令牌")
+            assertTrue(hosts.all { it == "api.mslmc.cn" || it == "mod.mcimirror.top" }, hosts.toString())
+            assertFalse(hosts.any { it == "api.curseforge.com" || it == "api.modrinth.com" })
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimModrinthSearchProjectReusesCanonicalDetailAndResolve() = runTest {
+        val sha = "e".repeat(128)
+        val hosts = mutableListOf<String>()
+        val paths = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            hosts += request.url.host
+            paths += "${request.url.host}${request.url.encodedPath}"
+            when {
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" ->
+                    respond(modrinthV2PluginHits())
+                request.url.host == "api.modrinth.com" && request.url.encodedPath == "/v3/project/P1" -> respond(
+                    """{"id":"P1","project_types":["mod","plugin"],"slug":"essentialsx","title":"EssentialsX",
+                       "summary":"Short summary","description":"# Full description","author":"mdcfe",
+                       "downloads":1200,"icon_url":"https://cdn.modrinth.com/icon.webp","categories":["paper","bukkit"],
+                       "loaders":["paper","bukkit"],"game_versions":["1.21.1"],"environment":["server_only"],
+                       "server_side":"required","client_side":"unsupported","date_modified":"2025-02-01T00:00:00Z"}""",
+                )
+                request.url.host == "api.modrinth.com" && request.url.encodedPath == "/v3/project/P1/version" -> {
+                    assertTrue(
+                        request.url.parameters["loaders"].orEmpty().contains("\"paper\""),
+                        request.url.parameters["loaders"],
+                    )
+                    respond(
+                        """[${modrinthVersionJson("essentials-1", "1.0.0", "2025-01-01T00:00:00Z", loaders = listOf("paper"), sha512 = sha)}]""",
+                    )
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val listItem = client.search("essentials", "plugin", "1.21.1", "paper", providerId = "mcim").first()
+            assertEquals("modrinth", listItem.providerId)
+            assertEquals("plugin", listItem.type)
+
+            // mcim 仅约束搜索；详情/版本/解析走既有 canonical Modrinth 链路（官方 v3 优先）。
+            val detail = client.detail(listItem)
+            assertEquals("modrinth", detail.providerId)
+            assertEquals("plugin", detail.type, "列表分类 plugin 不能详情覆盖为 mod")
+            assertEquals("EssentialsX", detail.name)
+            assertEquals("# Full description", detail.description)
+            assertTrue(paths.contains("api.modrinth.com/v3/project/P1"), paths.toString())
+
+            val result = client.resolve(
+                listOf(ResourceCartEntry(listItem, placeholderVersion(), "modrinth")), "1.21.1", "paper",
+            )
+            assertFalse(result.blocked, result.issues.joinToString { it.message })
+            val entry = result.entries.single()
+            assertEquals("modrinth", entry.providerId)
+            assertEquals("essentials-1", entry.version.id)
+            assertTrue(paths.contains("api.modrinth.com/v3/project/P1/version"), paths.toString())
+            assertTrue(hosts.none { it == "api.curseforge.com" || it == "api.mslmc.cn" }, hosts.toString())
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mcimCurseForgeSearchProjectReusesCanonicalMirrorDetailAndResolve() = runTest {
+        val sha1 = "b".repeat(40)
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            val key = "${request.url.host}${request.url.encodedPath}"
+            requests += key
+            when {
+                request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/modrinth/v2/search" ->
+                    respond("""{"hits":[]}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/search" ->
+                    respond(curseForgeSearchBody())
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/31" -> respond(
+                    """{"data":{"id":31,"classId":6,"name":"Example mod","slug":"example-mod","summary":"English summary",
+                       "downloadCount":50,"authors":[{"name":"Alice"}],"dateModified":"2025-02-02T00:00:00Z",
+                       "latestFilesIndexes":[{"gameVersion":"1.21.4","modLoader":6}],
+                       "latestFiles":[{"gameVersions":["1.21.4","NeoForge","Server"]}]}}""",
+                )
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/31/description" ->
+                    respond("""{"data":"<p>Mirror description</p>"}""")
+                request.url.host == "mod.mcimirror.top" && request.url.encodedPath == "/curseforge/v1/mods/31/files" -> respond(
+                    """{"data":[{"id":1001,"displayName":"Mod 1.0","fileName":"mod-1.0.jar",
+                       "downloadUrl":"https://edge.forgecdn.net/files/1/1/mod-1.0.jar","fileLength":100,"isAvailable":true,
+                       "gameVersions":["1.21.4","NeoForge","Server"],"hashes":[{"algo":1,"value":"$sha1"}],
+                       "dependencies":[],"fileDate":"2025-01-02T03:04:05Z","releaseType":1}],
+                       "pagination":{"resultCount":1,"totalCount":1}}""",
+                )
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        })
+        val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+        try {
+            val listItem = client.search("rail line", "mod", "1.21.4", "neoforge", providerId = "mcim")
+                .first { it.id == "31" }
+            assertEquals("curseforge", listItem.providerId)
+
+            // 规范化后的 curseforge 项目复用既有 CurseForge 链路：镜像优先（含公共令牌），不访问官方。
+            val detail = client.detail(listItem)
+            assertEquals("curseforge", detail.providerId)
+            assertEquals("mod", detail.type)
+            assertEquals("Example mod", detail.name)
+            assertEquals("<p>Mirror description</p>", detail.description)
+
+            val result = client.resolve(
+                listOf(ResourceCartEntry(listItem, placeholderVersion(), "curseforge")), "1.21.4", "neoforge",
+            )
+            assertFalse(result.blocked, result.issues.joinToString { it.message })
+            val entry = result.entries.single()
+            assertEquals("curseforge", entry.providerId)
+            assertEquals("1001", entry.version.id)
+            assertEquals("mod-1.0.jar", entry.version.files.single().filename)
+            assertTrue(requests.contains("mod.mcimirror.top/curseforge/v1/mods/31"), requests.toString())
+            assertTrue(requests.contains("mod.mcimirror.top/curseforge/v1/mods/31/files"), requests.toString())
+            assertFalse(
+                requests.any { it.startsWith("api.curseforge.com") || it.startsWith("api.modrinth.com") },
+                requests.toString(),
+            )
+        } finally {
+            client.close()
+            http.close()
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1110,4 +1508,41 @@ private fun curseForgeAggregateHits(): String = """
        "latestFilesIndexes":[{"gameVersion":"1.21.1","modLoader":4}],
        "latestFiles":[{"gameVersions":["1.21.1","Fabric","Server"]}]}
     ],"pagination":{"resultCount":2,"totalCount":2}}
+""".trimIndent()
+
+private fun mcimModrinthV2ModHits(): String = """
+    {"hits":[
+      {"project_id":"M1","project_type":"mod","slug":"mirror-mod","title":"Mirror Mod",
+       "description":"Mirror summary","author":"Mirror Author","downloads":500,
+       "icon_url":"https://cdn.example/mirror-mod.png","categories":["neoforge","optimization"],
+       "versions":["1.21.4"],"environment":["client_and_server"],"client_side":"required","server_side":"required"},
+      {"project_id":"M2","project_type":"mod","slug":"client-only-mirror","title":"Client Only Mirror",
+       "description":"Client","author":"ClientAuthor","downloads":10,"categories":["neoforge"],
+       "versions":["1.21.4"],"environment":["client_only"],"client_side":"required","server_side":"unsupported"},
+      {"project_id":"M3","project_type":"mod","slug":"example-mod","title":"Example Mod on Mirror",
+       "description":"Duplicate of CF slug","author":"Mirror Author","downloads":20,"categories":["neoforge"],
+       "versions":["1.21.4"]},
+      {"project_id":"M4","project_type":"mod","slug":"old-mirror","title":"Old Mirror Mod",
+       "description":"Old","author":"Old","downloads":5,"categories":["neoforge"],"versions":["1.20.1"]},
+      {"project_id":"M5","project_type":"mod","slug":"fabric-mirror","title":"Fabric Mirror Mod",
+       "description":"Fabric","author":"Fabric","downloads":5,"categories":["fabric"],"versions":["1.21.4"]}
+    ],"total_hits":5}
+""".trimIndent()
+
+private fun mcimModrinthV2ModpackHits(): String = """
+    {"hits":[
+      {"project_id":"MP1","project_type":"modpack","slug":"mirror-pack","title":"Mirror Pack",
+       "description":"Pack summary","author":"PackAuthor","downloads":77,
+       "categories":["fabric","optimization"],"versions":["1.21.1"],"environment":["client_and_server"]},
+      {"project_id":"MP2","project_type":"modpack","slug":"old-pack","title":"Old Pack",
+       "description":"Old","author":"Old","downloads":2,"categories":["fabric"],"versions":["1.20.1"]}
+    ],"total_hits":2}
+""".trimIndent()
+
+private fun mcimModrinthV2DatapackHits(): String = """
+    {"hits":[
+      {"project_id":"D1","project_type":"datapack","slug":"mirror-datapack","title":"Mirror Datapack",
+       "description":"Data summary","author":"DataAuthor","downloads":33,
+       "categories":["datapack"],"versions":["1.21.1"],"environment":["server_only"]}
+    ],"total_hits":1}
 """.trimIndent()

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.longOrNull
 
 internal const val MODRINTH_PROVIDER_ID = "modrinth"
 internal const val CURSEFORGE_PROVIDER_ID = "curseforge"
+internal const val MCIM_PROVIDER_ID = "mcim"
 internal const val ALL_PROVIDERS_ID = "all"
 internal const val AGGREGATE_PER_PROVIDER_LIMIT = 30
 internal const val MAX_SEARCH_LIMIT = 100
@@ -27,7 +28,7 @@ internal const val CF_MAX_FILES_PAGE = 50
 internal const val CF_MAX_FILE_PAGES = 10
 
 internal val SUPPORTED_RESOURCE_TYPES = setOf("mod", "plugin", "modpack", "datapack")
-internal val SUPPORTED_PROVIDER_IDS = setOf(ALL_PROVIDERS_ID, MODRINTH_PROVIDER_ID, CURSEFORGE_PROVIDER_ID)
+internal val SUPPORTED_PROVIDER_IDS = setOf(ALL_PROVIDERS_ID, MODRINTH_PROVIDER_ID, CURSEFORGE_PROVIDER_ID, MCIM_PROVIDER_ID)
 
 // ---------------------------------------------------------------------------
 // JSON 小工具

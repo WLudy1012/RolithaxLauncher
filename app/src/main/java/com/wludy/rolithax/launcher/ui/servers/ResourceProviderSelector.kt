@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -23,6 +25,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.wludy.rolithax.launcher.data.resources.ALL_PROVIDERS_ID
 import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
+import com.wludy.rolithax.launcher.data.resources.MCIM_PROVIDER_ID
 import kotlinx.coroutines.launch
 
 @Composable
@@ -36,7 +39,10 @@ internal fun ResourceProviderSelector(
     var editingKey by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("资源来源", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             FilterChip(
                 selected = providerId == ALL_PROVIDERS_ID,
                 onClick = { onProviderChange(ALL_PROVIDERS_ID) },
@@ -52,14 +58,14 @@ internal fun ResourceProviderSelector(
                 onClick = { onProviderChange(CURSEFORGE_PROVIDER_ID) },
                 label = { Text("CurseForge") },
             )
+            FilterChip(
+                selected = providerId == MCIM_PROVIDER_ID,
+                onClick = { onProviderChange(MCIM_PROVIDER_ID) },
+                label = { Text("MCIM 国内镜像") },
+            )
         }
         Text(
-            text = when (providerId) {
-                ALL_PROVIDERS_ID -> "整合 Modrinth 与 CurseForge，按 slug 自动去重；下载优先走国内镜像，失败回退官方源。"
-                CURSEFORGE_PROVIDER_ID -> if (curseForgeKeyConfigured) "已配置个人 API Key（仅发送官方 API）；CurseForge 模组可安装到本机或已更新插件的远端实例。"
-                else "CurseForge 已通过 MSLAPI 公共令牌与国内镜像接入，可直接检索；模组可安装到本机或已更新插件的远端实例。"
-                else -> "Modrinth 官方接口优先，失败时自动回退国内镜像；下载自动尝试国内镜像。"
-            },
+            text = resourceProviderDescription(providerId, curseForgeKeyConfigured),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

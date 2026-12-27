@@ -15,6 +15,7 @@ class CreationProgressClient(
     private val baseUrl: String,
     private val apiKey: String,
     private val serverId: String,
+    private val trustedCertificates: Map<String, String> = emptyMap(),
     private val onStatus: (id: String, message: String, progress: Double) -> Unit,
 ) : ReconnectingHubClient("CreationHub") {
 
@@ -22,7 +23,7 @@ class CreationProgressClient(
         val connection = HubConnectionBuilder
             .create("${baseUrl.trimEnd('/')}/api/hubs/creationProgressHub")
             .withHeader("x-api-key", apiKey)
-            .setHttpClientBuilderCallback { builder -> ApiClient.configureDaemonHttpClient(builder) }
+            .setHttpClientBuilderCallback { builder -> DaemonTls.configure(builder, baseUrl, trustedCertificates) }
             .build()
         connection.on(
             "StatusUpdate",

@@ -332,21 +332,64 @@ class DesktopResourceLogicTest {
         assertEquals("all", normalizeResourceProvider("bogus"))
         assertEquals("curseforge", normalizeResourceProvider(" CurseForge "))
         assertEquals("modrinth", normalizeResourceProvider("MODRINTH"))
+        assertEquals("mcim", normalizeResourceProvider("mcim"))
+        assertEquals("mcim", normalizeResourceProvider(" MCIM "))
 
         assertEquals("mod", normalizeResourceType("plugin", "curseforge"))
         assertEquals("datapack", normalizeResourceType("DATAPACK", "all"))
         assertEquals("plugin", normalizeResourceType("plugin", "modrinth"))
         assertEquals("mod", normalizeResourceType("bogus", "modrinth"))
+        // MCIM 国内镜像不是 CurseForge mod-only：4 种类型都允许，CF 镜像子集仍只出 mod。
+        assertEquals("plugin", normalizeResourceType("plugin", "mcim"))
+        assertEquals("modpack", normalizeResourceType("MODPACK", "mcim"))
+        assertEquals("datapack", normalizeResourceType("datapack", "mcim"))
+        assertEquals("mod", normalizeResourceType("mod", "mcim"))
 
         assertEquals("Modrinth", resourceProviderLabel(null))
         assertEquals("Modrinth", resourceProviderLabel("modrinth"))
         assertEquals("CurseForge", resourceProviderLabel("curseforge"))
+        assertEquals("MCIM 国内镜像", resourceProviderLabel("mcim"))
+        assertEquals("MCIM 国内镜像", resourceProviderLabel(" MCIM "))
         assertEquals("全部来源", resourceProviderLabel("all"))
         assertEquals("模组", resourceTypeLabel("mod"))
         assertEquals("插件", resourceTypeLabel("plugin"))
         assertEquals("整合包", resourceTypeLabel("modpack"))
         assertEquals("数据包", resourceTypeLabel("datapack"))
         assertEquals("资源", resourceTypeLabel(null))
+    }
+
+    @Test
+    fun providerDescriptionsMakeMcimAnIndependentDomesticSource() {
+        val mcim = resourceProviderDescription("mcim")
+        assertTrue(mcim.contains("MCIM 国内镜像"), mcim)
+        assertTrue(mcim.contains("搜索只走国内镜像接口"), mcim)
+        assertTrue(mcim.contains("Modrinth v2 镜像"), mcim)
+        assertTrue(mcim.contains("CurseForge v1 镜像仅模组"), mcim)
+        assertTrue(mcim.contains("不回退官方搜索"), mcim)
+        assertTrue(mcim.contains("按 Modrinth / CurseForge 归源"), mcim)
+
+        val all = resourceProviderDescription("all")
+        assertTrue(all.contains("聚合 Modrinth 与 CurseForge"), all)
+        assertTrue(all.contains("MCIM 国内镜像是独立来源"), all)
+        assertEquals(all, resourceProviderDescription("bogus"), "未知来源归一化为 all，说明应与 all 一致")
+
+        assertTrue(resourceProviderDescription("modrinth").contains("官方 v3 优先"), resourceProviderDescription("modrinth"))
+        assertTrue(resourceProviderDescription("curseforge").contains("仅支持模组"), resourceProviderDescription("curseforge"))
+    }
+
+    @Test
+    fun mcimSearchResultsKeepCanonicalProjectProviderInCart() {
+        val mirrorResult = project("M1", name = "Mirror Mod", providerId = "modrinth")
+        val canonicalResult = project("M1", name = "Mirror Mod", providerId = "MODRINTH")
+        val cart = addResourceProject(emptyList(), mirrorResult)
+        assertSame(cart, addResourceProject(cart, canonicalResult), "mcim 规范化后的项目应与 canonical 来源条目去重")
+        assertEquals("modrinth", cart.single().providerId)
+        assertEquals("modrinth", resourceProjectProvider(mirrorResult))
+
+        val cfResult = project("31", name = "Example mod", providerId = "curseforge")
+        val withCf = addResourceProject(cart, cfResult)
+        assertEquals(listOf("modrinth", "curseforge"), withCf.map { resourceProjectProvider(it) })
+        assertEquals("curseforge", resourceCartEntries(withCf).last().providerId)
     }
 
     @Test

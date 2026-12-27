@@ -1,6 +1,10 @@
 package com.wludy.rolithax.launcher.desktop
 
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -115,6 +119,49 @@ class DesktopUpdaterTest {
         assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://github.com:8443/a")))
         assertFalse(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://api.github.com/a")))
         assertTrue(DesktopUpdater.isTrustedUpdateUri(java.net.URI("https://api.github.com/a"), metadata = true))
+    }
+
+    @Test
+    fun invalidMetadataFallsBackInsteadOfStartingAnUnusableDownload() {
+        for (tag in listOf("v1.9.4beta", "v1..4", "v1.2.3.4.5", "v1.99999999999", "v1.8rc-Force")) {
+            assertNull(DesktopUpdater.parseRelease(release(tag = tag)))
+        }
+        assertNull(DesktopUpdater.parseRelease(release().replace("github.com", "example.invalid")))
+        assertNull(DesktopUpdater.parseRelease(release().replace("90000000", "900000000")))
+        assertNull(DesktopUpdater.parseRelease(release().replace("\"name\":\"RolithaxLauncher-Linux.tar.gz\"", "\"name\":[]")))
+        val cnb = release(useCnbFields = true)
+            .replace("\"browser_download_url\":\"https://cnb.cool/", "\"browser_download_url\":null,\"path\":\"/")
+        assertTrue(DesktopUpdater.parseRelease(cnb)?.url?.startsWith("https://cnb.cool/") == true)
+    }
+
+    @Test
+    fun rejectedDownloadsKeepThePreviousArchiveAndRemoveTheirOwnTemporaryFiles() {
+        val directory = Files.createTempDirectory("rolithax-update-test").toFile()
+        try {
+            val bytes = "verified archive".toByteArray()
+            val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val update = assertNotNull(DesktopUpdater.parseRelease(release())).copy(sha256 = sha, size = bytes.size.toLong())
+            val target = File(directory, "RolithaxLauncher-${update.tag}-Linux.tar.gz")
+            val other = File(directory, "${target.name}.part")
+            target.writeText("old")
+            other.writeText("in progress")
+            val progress = mutableListOf<Float>()
+            for (bad in listOf(byteArrayOf(), bytes.drop(1).toByteArray(), ByteArray(bytes.size), bytes + 1.toByte())) {
+                assertFailsWith<IllegalStateException> {
+                    DesktopUpdater.storeVerified(update, bad.inputStream(), directory) { progress.add(it) }
+                }
+                assertEquals("old", target.readText())
+                assertEquals("in progress", other.readText())
+                assertEquals(2, directory.listFiles()?.size)
+                assertFalse(progress.contains(1f))
+            }
+            assertEquals(target, DesktopUpdater.storeVerified(update, bytes.inputStream(), directory) { progress.add(it) })
+            assertEquals(1f, progress.last())
+            assertTrue(target.readBytes().contentEquals(bytes))
+            assertEquals("in progress", other.readText())
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

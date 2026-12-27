@@ -49,18 +49,42 @@ object LocalInstanceStore {
 
     /** 扫描两个根目录下的实例（缺 instance.json 的目录也会列出，以目录名兜底，便于用户清理残留）。 */
     fun list(context: Context): List<LocalInstanceSummary> =
-        InstanceStorage.entries
-            .flatMap { storage ->
-                val base = LocalStorage.serversDir(context, storage)
-                if (!base.isDirectory) return@flatMap emptyList()
-                base.listFiles().orEmpty().filter { it.isDirectory }.map { dir -> summarize(context, dir, storage) }
-            }
+        directories(context).distinctBy { it.dirName }.map { summarize(context, it.dir, it.storage) }
             .sortedByDescending { it.updatedAt }
+
+    internal fun directories(context: Context): List<LocalInstancePlacement> =
+        InstanceStorage.entries.flatMap { storage ->
+            val base = LocalStorage.serversDir(context, storage)
+            base.list().orEmpty().mapNotNull { name ->
+                LocalStorage.existingChild(base, name)?.let { LocalInstancePlacement(name, it, storage) }
+            }
+        }
+
+    private data class Size(val stamp: Long, val measuredAt: Long, val mb: Long)
+    private val sizes = linkedMapOf<File, Size>()
+
+    internal fun sizeMb(dir: File, now: Long = System.nanoTime()): Long {
+        val stamp = dir.lastModified()
+        synchronized(sizes) {
+            val cached = sizes[dir]
+            if (cached != null && cached.stamp == stamp && now - cached.measuredAt in 0 until 15_000_000_000L) {
+                return cached.mb
+            }
+        }
+        val root = dir.canonicalFile
+        val mb = root.walkTopDown().onEnter { it == it.canonicalFile }
+            .filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)
+        synchronized(sizes) {
+            if (sizes.size >= 96) sizes.remove(sizes.keys.first())
+            sizes[dir] = Size(stamp, now, mb)
+        }
+        return mb
+    }
 
     fun summarize(context: Context, dir: File, storage: InstanceStorage = LocalStorage.storageOf(dir)): LocalInstanceSummary {
         val meta = ServerFiles.readMeta(dir)
         val jar = File(dir, ServerFiles.SERVER_JAR_NAME)
-        val sizeMb = runCatching { dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1024 / 1024 }
+        val sizeMb = runCatching { sizeMb(dir) }
             .getOrDefault(0)
         return LocalInstanceSummary(
             dirName = dir.name,
@@ -112,7 +136,7 @@ object LocalInstanceStore {
         val dirName = LocalStorage.allocateDirName(context, name)
         val dir = LocalStorage.serverDir(context, dirName, actual)
         check(dir.name == dirName) { "实例目录名分配不一致：$dirName" }
-        dir.mkdirs()
+        check(dir.mkdir()) { "实例目录创建失败，请检查存储权限和剩余空间" }
         return LocalInstancePlacement(dirName, dir, actual)
     }
 
@@ -122,8 +146,16 @@ object LocalInstanceStore {
         // 双保险：只允许删除对应根目录下的子目录，防止路径穿越
         val base = LocalStorage.serversDir(context, storage).canonicalPath + File.separator
         if (!dir.canonicalPath.startsWith(base)) throw IllegalStateException("非法实例目录：${dir.path}")
-        val ok = dir.deleteRecursively()
-        if (!ok && dir.exists()) throw IllegalStateException("删除失败（可能有文件被占用）")
+        dir.walkBottomUp().onEnter { child ->
+            if (child == child.canonicalFile) true
+            else {
+                check(child.delete()) { "无法移除实例内的目录链接" }
+                false
+            }
+        }.forEach { child ->
+            check(child.delete() || !child.exists()) { "删除失败（可能有文件被占用）" }
+        }
+        synchronized(sizes) { sizes.remove(dir) }
         AppLogger.i("LocalInstance", "已删除实例目录 $dirName（${storage.label}）")
     }
 }

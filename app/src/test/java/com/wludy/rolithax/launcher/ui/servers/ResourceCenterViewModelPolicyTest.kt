@@ -1,5 +1,8 @@
 package com.wludy.rolithax.launcher.ui.servers
 
+import com.wludy.rolithax.launcher.data.resources.ALL_PROVIDERS_ID
+import com.wludy.rolithax.launcher.data.resources.CURSEFORGE_PROVIDER_ID
+import com.wludy.rolithax.launcher.data.resources.MCIM_PROVIDER_ID
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceIssue
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
@@ -98,5 +101,81 @@ class ResourceCenterViewModelPolicyTest {
         assertEquals(listOf("dep"), state.autoAdded.map { it.project.id })
         assertTrue(state.blocked)
         assertFalse(state.copy(issues = listOf(ResourceIssue(ResourceIssue.Severity.INFO, "已自动选择"))).blocked)
+    }
+
+    @Test
+    fun mcimKeepsAllCategoriesWhileCurseForgeStillForcesMod() {
+        val allCategories = listOf("mod", "plugin", "modpack", "datapack")
+        allCategories.forEach { category ->
+            assertTrue(providerSupportsCategory(MCIM_PROVIDER_ID, category))
+            assertEquals(category, normalizeCategoryForProvider(MCIM_PROVIDER_ID, category))
+            assertTrue(providerSupportsCategory("modrinth", category))
+            assertTrue(providerSupportsCategory(ALL_PROVIDERS_ID, category))
+        }
+        assertTrue(providerSupportsCategory(CURSEFORGE_PROVIDER_ID, "mod"))
+        assertFalse(providerSupportsCategory(CURSEFORGE_PROVIDER_ID, "plugin"))
+        assertFalse(providerSupportsCategory(CURSEFORGE_PROVIDER_ID, "modpack"))
+        assertFalse(providerSupportsCategory(CURSEFORGE_PROVIDER_ID, "datapack"))
+        assertEquals("mod", normalizeCategoryForProvider(CURSEFORGE_PROVIDER_ID, "plugin"))
+        assertEquals("mod", normalizeCategoryForProvider(CURSEFORGE_PROVIDER_ID, "datapack"))
+        assertEquals("mod", normalizeCategoryForProvider(CURSEFORGE_PROVIDER_ID, "mod"))
+        assertEquals("mod", normalizeCategoryForProvider(MCIM_PROVIDER_ID, "core"))
+        assertEquals("plugin", normalizeCategoryForProvider(MCIM_PROVIDER_ID, "plugin"))
+        assertEquals("modpack", normalizeCategoryForProvider(MCIM_PROVIDER_ID, "modpack"))
+        assertEquals("datapack", normalizeCategoryForProvider(MCIM_PROVIDER_ID, "datapack"))
+    }
+
+    @Test
+    fun mcimBrowseLoaderAndServerOnlyFilterFollowModrinthRules() {
+        assertTrue(providerSupportsServerOnlyFilter(MCIM_PROVIDER_ID))
+        assertTrue(providerSupportsServerOnlyFilter(ALL_PROVIDERS_ID))
+        assertTrue(providerSupportsServerOnlyFilter("modrinth"))
+        assertFalse(providerSupportsServerOnlyFilter(CURSEFORGE_PROVIDER_ID))
+        assertFalse(providerRequiresGameVersionForLoader(MCIM_PROVIDER_ID))
+        assertFalse(providerRequiresGameVersionForLoader(ALL_PROVIDERS_ID))
+        assertTrue(providerRequiresGameVersionForLoader(CURSEFORGE_PROVIDER_ID))
+
+        // MCIM 的插件/整合包可只按加载器筛选（无需先填游戏版本）。
+        assertEquals(
+            "paper",
+            ResourceCenterUiState(providerId = MCIM_PROVIDER_ID, category = "plugin", loader = "paper").browseLoader,
+        )
+        assertEquals(
+            "fabric",
+            ResourceCenterUiState(providerId = MCIM_PROVIDER_ID, category = "modpack", loader = "fabric").browseLoader,
+        )
+        // 数据包不支持加载器筛选，仍返回空。
+        assertEquals(
+            "",
+            ResourceCenterUiState(providerId = MCIM_PROVIDER_ID, category = "datapack", loader = "fabric").browseLoader,
+        )
+        // CurseForge 仍要求指定游戏版本后才应用加载器筛选。
+        assertEquals(
+            "",
+            ResourceCenterUiState(providerId = CURSEFORGE_PROVIDER_ID, category = "mod", loader = "forge").browseLoader,
+        )
+        assertEquals(
+            "forge",
+            ResourceCenterUiState(providerId = CURSEFORGE_PROVIDER_ID, category = "mod", gameVersion = "1.21.1", loader = "forge").browseLoader,
+        )
+    }
+
+    @Test
+    fun providerDescriptionsCoverMcimAndExplainNoOfficialApiOrPersonalKey() {
+        val mcim = resourceProviderDescription(MCIM_PROVIDER_ID, false)
+        assertTrue(mcim, mcim.contains("MCIM 国内镜像"))
+        assertTrue(mcim, mcim.contains("不请求官方 API"))
+        assertTrue(mcim, mcim.contains("不使用个人 API Key"))
+        assertTrue(mcim, mcim.contains("插件"))
+        assertTrue(mcim, mcim.contains("数据包"))
+        assertTrue(mcim, mcim.contains("CurseForge 仅模组"))
+        val all = resourceProviderDescription(ALL_PROVIDERS_ID, false)
+        assertTrue(all, all.contains("整合 Modrinth 与 CurseForge"))
+        assertTrue(all, all.contains("单独选择 MCIM 国内镜像"))
+        assertFalse(all, all.contains("整合 Modrinth、CurseForge 与 MCIM"))
+        assertTrue(resourceProviderDescription("modrinth", false).contains("Modrinth 官方接口优先"))
+        assertTrue(resourceProviderDescription(CURSEFORGE_PROVIDER_ID, true).contains("个人 API Key"))
+        assertTrue(resourceProviderDescription(CURSEFORGE_PROVIDER_ID, false).contains("MSLAPI 公共令牌"))
+        assertTrue(resourceProviderDescription("unknown", false).isNotBlank())
     }
 }

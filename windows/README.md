@@ -6,14 +6,23 @@ Windows 客户端使用 .NET 10 和 WinUI 3，面向 x64 Windows 10 1809 及以�
 
 从 [GitHub Releases](https://github.com/WLudy1012/RolithaxLauncher/releases) 下载 `RolithaxLauncher-Windows-x64-Setup.exe`，按向导选择目录和快捷方式。安装包内含 .NET、Windows App SDK 和 Rolithax 原生桥接库，可离线安装。默认安装到当前 Windows 用户下，升级和卸载时保留连接配置。
 
+## 连接与凭据
+
+已保存的连接由当前 Windows 账户的 DPAPI 保护。配置读取失败时保留原文件，可在概览或连接管理中选择「重新读取」。此时仍可临时连接，无法覆盖原配置。
+
+编辑连接时，如果沿用旧凭据并改变协议、主机、端口或面板路径，应用会先显示目标地址并要求确认。路径区分大小写。优先使用系统信任的 HTTPS 证书。勾选「跳过 HTTPS 证书验证」会关闭这条连接的证书校验，连接列表会显示「未验证证书」。
+
 ## 自动更新
 
 应用启动后会自动检查最新正式版本（Beta 不参与桌面端自动更新），也可以在「设置 → 应用更新」手动检查。发现新版本时展示发布说明，确认后下载 `RolithaxLauncher-Windows-x64-Setup.exe`：
 
-- 下载地址只接受发布元数据里的开发包与其 CDN（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`cnb.cool` 及 `*.cnb.cool` 子域），并校验元数据中公布的 SHA-256；校验失败不会执行安装。
-- 元数据优先读取 GitHub Release；GitHub 不可达时回退 CNB Release（CNB 发布流程会把 GitHub 的 Windows/Linux 安装包镜像到同版本 Release）。
+- 安装包只允许从发布源及其 CDN 下载（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`cnb.cool` 及 `*.cnb.cool` 子域），并校验元数据中公布的 SHA-256；校验失败不会执行安装。
+- 同时请求 GitHub 和 CNB 发布信息。GitHub 优先，CNB 先成功时最多再等 800 毫秒。GitHub 缺少可用安装包时，仅用同标签、无摘要冲突的镜像补全。
+- 下载前和每次跳转前校验目标。安装包最多 320 MiB，下载时限为 10 分钟，包含读取正文的时间。取消或校验失败会清理本次临时文件。
 - 校验通过后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` 启动 Inno Setup 安装程序，应用退出并完成原地升级；连接配置保存在用户配置目录，不受升级影响。
 - `-Force` 标记的版本会显示为必须更新，弹窗不可关闭。
+
+在仓库根目录运行 `dotnet run --project windows/tests/UpdateTests -c Release` 可离线验证更新、凭据目标和连接记录检查。测试使用模拟响应，不执行安装程序。
 
 ## 窗口与快捷键
 

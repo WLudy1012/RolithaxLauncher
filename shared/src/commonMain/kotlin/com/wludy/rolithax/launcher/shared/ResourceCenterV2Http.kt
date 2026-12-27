@@ -24,6 +24,8 @@ internal const val MODRINTH_MIRROR_BASE = "https://mod.mcimirror.top/modrinth/v2
 internal const val CURSEFORGE_API_BASE = "https://api.curseforge.com/v1/"
 internal const val CURSEFORGE_MIRROR_BASE = "https://mod.mcimirror.top/curseforge/v1/"
 internal const val MCIM_BASE = "https://mod.mcimirror.top/"
+internal const val MCIM_MODRINTH_ROUTE_LABEL = "MCIM Modrinth 镜像"
+internal const val MCIM_CURSEFORGE_ROUTE_LABEL = "MCIM CurseForge 镜像"
 internal const val MSLAPI_BASE = "https://api.mslmc.cn/v4/"
 internal const val MSLAPI_CF_TOKEN_PATH = "software/cf_token"
 

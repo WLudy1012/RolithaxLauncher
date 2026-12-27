@@ -323,15 +323,13 @@ fun LocalInstanceSettingsScreen(
     editingFile?.let { name ->
         FileEditorDialog(
             title = name,
-            initial = remember(name) { viewModel.readFile(name) },
+            onLoad = { viewModel.readFile(name) },
             onDismiss = { editingFile = null },
-            onSave = { content ->
-                if (viewModel.writeFile(name, content)) {
+            onSave = { original, content ->
+                viewModel.writeFile(name, original, content).onSuccess {
+                    editingFile = null
                     scope.launch { snackbarHostState.showSnackbar("已写入 $name") }
-                } else {
-                    scope.launch { snackbarHostState.showSnackbar("写入失败") }
                 }
-                editingFile = null
             },
         )
     }
@@ -647,29 +645,63 @@ private fun RuntimeChips(
 @Composable
 private fun FileEditorDialog(
     title: String,
-    initial: String,
+    onLoad: suspend () -> Result<String>,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
+    onSave: suspend (String, String) -> Result<Unit>,
 ) {
-    var text by remember(title) { mutableStateOf(initial) }
+    val scope = rememberCoroutineScope()
+    var original by remember(title) { mutableStateOf<String?>(null) }
+    var text by remember(title) { mutableStateOf("") }
+    var loading by remember(title) { mutableStateOf(true) }
+    var saving by remember(title) { mutableStateOf(false) }
+    var error by remember(title) { mutableStateOf<String?>(null) }
+    LaunchedEffect(title, loading) {
+        if (!loading) return@LaunchedEffect
+        error = null
+        onLoad().onSuccess {
+            original = it
+            text = it
+        }.onFailure { error = it.message ?: "读取失败" }
+        loading = false
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(text = "编辑 $title", maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                // 配置文件按代码文本阅读：等宽 + 限制高度后由输入框内部滚动
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                minLines = 8,
-                maxLines = 16,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (loading) CircularProgressIndicator()
+                if (original != null) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        readOnly = saving,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        minLines = 8,
+                        maxLines = 16,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                    )
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
         },
-        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            val initial = original
+            if (initial == null) {
+                TextButton(enabled = !loading, onClick = { loading = true }) { Text("重试") }
+            } else {
+                TextButton(
+                    enabled = !saving && text != initial,
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            onSave(initial, text).onFailure { error = it.message ?: "写入失败" }
+                            saving = false
+                        }
+                    },
+                ) { Text(if (saving) "保存中" else "保存") }
+            }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") } },
     )
 }

@@ -61,6 +61,7 @@ import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -172,6 +173,8 @@ internal class DesktopController(private val scope: CoroutineScope) {
     private var nextId = 0L
     private var job: Job? = null
     private var consoleJob: Job? = null
+    private var consoleFlushJob: Job? = null
+    private val consoleHistory = DesktopConsoleHistory()
     private var creationJob: Job? = null
     private var monitorJob: Job? = null
     private var statusRefreshJob: Job? = null
@@ -219,33 +222,13 @@ internal class DesktopController(private val scope: CoroutineScope) {
                 val creation = DaemonCreationProgress(trimmedAddress, key.trim(), http, allowHttp)
                 val monitor = DaemonSystemMonitor(trimmedAddress, key.trim(), http, allowHttp)
                 val connection = Connection(++nextId, name.trim().ifBlank { displayDaemonAddress(trimmedAddress) }, displayDaemonAddress(trimmedAddress), client, console, creation, monitor, http)
-                creationJob?.cancel()
-                consoleJob?.cancel()
+                stopConnectionUpdates()
                 connections += connection
                 retained = true
-                state = state.copy(
+                state = state.forConnection(connection.id).copy(
                     connections = connections.map { ConnectionItem(it.id, it.name, it.displayAddress) },
-                    selectedId = connection.id,
                     instances = instances,
                     instancesLoaded = true,
-                    coreChooser = false,
-                    monitorConnected = false,
-                    systemStats = null,
-                    creationId = null,
-                    creationConnected = false,
-                    resourceInstance = null,
-                    pluginsInstance = null,
-                    managingUsers = false,
-                    profile = null,
-                    settingsInstance = null,
-                    detailInstance = null,
-                    instanceInfo = null,
-                    consoleInstance = null,
-                    consoleConnected = false,
-                    eulaRequired = false,
-                    consoleLines = emptyList(),
-                    fileInstance = null,
-                    editingPath = null,
                     notice = "连接成功",
                 )
                 followSystem(connection)
@@ -339,16 +322,22 @@ internal class DesktopController(private val scope: CoroutineScope) {
         }
     }
 
-    fun select(id: Long) {
-        if (state.busy) return
+    private fun stopConnectionUpdates() {
         statusRefreshJob?.cancel()
-        consoleJob?.cancel()
+        stopConsole()
         creationJob?.cancel()
+        monitorJob?.cancel()
         resourceDetailRequest++
         resourceDetailJob?.cancel()
         resourceTaskPollJob?.cancel()
-        state = state.copy(selectedId = id, instances = emptyList(), instancesLoaded = false, coreChooser = false, monitorConnected = false, systemStats = null, creationId = null, creationConnected = false, resourceInstance = null, pluginsInstance = null, managingUsers = false, profile = null, settingsInstance = null, detailInstance = null, instanceInfo = null, consoleInstance = null, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), fileInstance = null, editingPath = null, error = null, notice = null)
-        connections.firstOrNull { it.id == id }?.let(::followSystem)
+    }
+
+    fun select(id: Long) {
+        if (state.busy) return
+        val connection = connections.firstOrNull { it.id == id } ?: return
+        stopConnectionUpdates()
+        state = state.forConnection(id)
+        followSystem(connection)
         refresh()
     }
 
@@ -362,21 +351,13 @@ internal class DesktopController(private val scope: CoroutineScope) {
             state = state.withoutInactiveConnection(id)
             return
         }
-        statusRefreshJob?.cancel()
-        consoleJob?.cancel()
-        creationJob?.cancel()
-        monitorJob?.cancel()
-        resourceDetailRequest++
-        resourceDetailJob?.cancel()
-        resourceTaskPollJob?.cancel()
+        stopConnectionUpdates()
         connections.remove(connection)
         connection.client.close()
         connection.http.close()
         val next = connections.firstOrNull()
-        state = state.copy(
+        state = state.forConnection(next?.id).copy(
             connections = connections.map { ConnectionItem(it.id, it.name, it.displayAddress) },
-            selectedId = next?.id,
-            instances = emptyList(), instancesLoaded = false, coreChooser = false, monitorConnected = false, systemStats = null, creationId = null, creationConnected = false, resourceInstance = null, pluginsInstance = null, managingUsers = false, profile = null, settingsInstance = null, detailInstance = null, instanceInfo = null, consoleInstance = null, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), fileInstance = null, editingPath = null, error = null, notice = null,
         )
         if (next != null) { followSystem(next); refresh() }
     }
@@ -502,7 +483,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
 
     fun openResources(instance: DaemonInstance) {
         if (state.busy) return
-        consoleJob?.cancel()
+        stopConsole()
         resourceDetailJob?.cancel()
         resourceTaskPollJob?.cancel()
         resourceDetailRequest++
@@ -1159,7 +1140,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun openPlugins(instance: DaemonInstance, mode: String) {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         if (state.busy) return
-        consoleJob?.cancel()
+        stopConsole()
         state = state.copy(busy = true, pluginsInstance = instance, pluginsMode = mode, pluginsData = null, error = null, notice = null)
         job = scope.launch {
             try {
@@ -1263,7 +1244,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun openUsers() {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         if (state.busy) return
-        consoleJob?.cancel()
+        stopConsole()
         state = state.copy(busy = true, managingUsers = true, users = emptyList(), consoleInstance = null, fileInstance = null, detailInstance = null, settingsInstance = null, error = null, notice = null)
         job = scope.launch {
             try {
@@ -1332,7 +1313,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun openDetails(instance: DaemonInstance) {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         if (state.busy) return
-        consoleJob?.cancel()
+        stopConsole()
         state = state.copy(busy = true, detailInstance = instance, instanceInfo = null, consoleInstance = null, fileInstance = null, error = null, notice = null)
         job = scope.launch {
             try {
@@ -1355,12 +1336,13 @@ internal class DesktopController(private val scope: CoroutineScope) {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         if (state.busy) return
         val previous = consoleJob
-        previous?.cancel()
+        stopConsole()
         state = state.copy(detailInstance = null, instanceInfo = null, consoleInstance = instance, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), fileInstance = null, editingPath = null, error = null, notice = null)
         consoleJob = scope.launch {
             try {
                 previous?.join()
                 selected.console.run(instance.id) { event ->
+                    if (!isActive || state.selectedId != selected.id || state.consoleInstance?.id != instance.id) return@run
                     when (event) {
                         ConsoleEvent.Connected -> state = state.copy(consoleConnected = true)
                         ConsoleEvent.Disconnected -> state = state.copy(consoleConnected = false)
@@ -1376,13 +1358,24 @@ internal class DesktopController(private val scope: CoroutineScope) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state = state.copy(consoleConnected = false, error = "控制台连接失败。")
+                if (isActive) state = state.copy(consoleConnected = false, error = "控制台连接失败。")
             }
         }
     }
 
+    private fun stopConsole() {
+        consoleJob?.cancel()
+        consoleFlushJob?.cancel()
+        consoleHistory.clear()
+    }
+
     private fun addConsoleLine(line: String) {
-        state = state.copy(consoleLines = (state.consoleLines + line).takeLast(1000))
+        consoleHistory.append(line)
+        if (consoleFlushJob?.isActive == true) return
+        consoleFlushJob = scope.launch {
+            delay(60)
+            state = state.copy(consoleLines = consoleHistory.snapshot())
+        }
     }
 
     fun sendCommand(command: String) {
@@ -1390,14 +1383,18 @@ internal class DesktopController(private val scope: CoroutineScope) {
         val value = command.trim()
         val instanceId = state.consoleInstance?.id ?: return
         if (!state.consoleConnected || value.isEmpty()) return
+        val session = consoleJob ?: return
+        fun stillConnected() = consoleJob === session && session.isActive &&
+            state.selectedId == selected.id && state.consoleInstance?.id == instanceId
         scope.launch {
             try {
+                if (!stillConnected()) return@launch
                 selected.console.sendCommand(value)
-                if (state.selectedId == selected.id && state.consoleInstance?.id == instanceId) addConsoleLine("> " + value)
+                if (stillConnected()) addConsoleLine("> " + value)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (state.selectedId == selected.id && state.consoleInstance?.id == instanceId) state = state.copy(error = "命令发送失败，请检查控制台连接。")
+                if (stillConnected()) state = state.copy(error = "命令发送失败，请检查控制台连接。")
             }
         }
     }
@@ -1421,7 +1418,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     }
 
     fun closeConsole() {
-        consoleJob?.cancel()
+        stopConsole()
         state = state.copy(consoleInstance = null, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), error = null)
     }
 
@@ -1566,7 +1563,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun browseFiles(instance: DaemonInstance, path: String = "") {
         val selected = connections.firstOrNull { it.id == state.selectedId } ?: return
         if (state.busy) return
-        consoleJob?.cancel()
+        stopConsole()
         state = state.copy(busy = true, detailInstance = null, instanceInfo = null, consoleInstance = null, consoleConnected = false, eulaRequired = false, consoleLines = emptyList(), fileInstance = instance, filePath = path, files = emptyList(), editingPath = null, error = null, notice = null)
         job = scope.launch {
             try {
@@ -1650,14 +1647,8 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun close() {
         if (closed) return
         closed = true
-        statusRefreshJob?.cancel()
         job?.cancel()
-        consoleJob?.cancel()
-        creationJob?.cancel()
-        monitorJob?.cancel()
-        resourceDetailJob?.cancel()
-        resourceTaskPollJob?.cancel()
-        resourceDetailRequest++
+        stopConnectionUpdates()
         connections.forEach {
             runCatching { it.client.close() }
             runCatching { it.http.close() }
@@ -1673,6 +1664,14 @@ internal class DesktopController(private val scope: CoroutineScope) {
 
 private const val RESOURCE_SEARCH_LIMIT = 30
 private const val RESOURCE_TASK_POLL_MILLIS = 1_500L
+
+internal fun DesktopState.forConnection(id: Long?): DesktopState = DesktopState(
+    connections = connections,
+    savedConnections = savedConnections,
+    orphanCredentialId = orphanCredentialId,
+    selectedId = id,
+    busy = busy,
+)
 
 internal fun DesktopState.withInstances(updated: List<DaemonInstance>): DesktopState {
     val byId = updated.associateBy { it.id }

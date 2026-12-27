@@ -19,6 +19,11 @@ import kotlinx.serialization.json.Json
  *
  * - [search]：Modrinth 官方 v3 → MCIM v2 镜像回退；CurseForge 走 MSLAPI 公共令牌 +
  *   MCIM 镜像 → 官方回退；`all` 并行取两来源首批窗口（30）后按 slug/规范化名称去重并交替合并。
+ *   `mcim`（MCIM 国内镜像）只走国内镜像接口：Modrinth v2 镜像（mod/plugin/modpack/datapack）+
+ *   CurseForge v1 镜像（仅 mod，沿用 MSLAPI 公共令牌），不访问官方 API、不回退官方搜索；结果仍按
+ *   `modrinth`/`curseforge` 归源，详情、版本、解析与安装复用既有 canonical 链路。
+ *   `all` 仍只聚合 Modrinth 与 CurseForge 两个 canonical 来源（二者内部已含 MCIM 镜像回退），
+ *   不额外并入 `mcim`；需要只走国内接口搜索时请显式选择 `mcim`。
  *   返回 [ResourceProject] 已带 providerId/slug/type/loaders/gameVersions/serverCompatible/clientCompatible。
  * - [detail]：拉取完整详情（正文最长 60_000 字符）并与列表项合并；保留列表分类（typeHint），
  *   多类型（mod+plugin）项目不会被详情结果改回 mod。失败抛异常，由调用方展示重试。
@@ -57,7 +62,7 @@ class ResourceCenterV2Client(
      * 搜索资源项目。
      *
      * @param type mod / plugin / modpack / datapack；CurseForge 仅支持 mod，其它类型只查询 Modrinth。
-     * @param providerId all（默认）/ modrinth / curseforge。
+     * @param providerId all（默认）/ modrinth / curseforge / mcim。
      * @param limit 最终返回数量上限（默认 30，最大 100）；聚合时每个来源先取 max(limit, 30) 条候选。
      * @param serverOnly 为 true 时只保留 `serverCompatible` 的项目。
      */
@@ -97,6 +102,30 @@ class ResourceCenterV2Client(
                     .filter(predicate)
                     .distinctBy(::projectDedupeKey)
                 translateCurseForge(projects).take(limit)
+            }
+            MCIM_PROVIDER_ID -> {
+                val sources = buildList {
+                    add(
+                        SearchSource(MODRINTH_PROVIDER_ID, "Modrinth") {
+                            modrinth.searchMirror(normalizedType, query, gameVersion, loader, window)
+                        },
+                    )
+                    // CurseForge 镜像仅支持 mod；plugin/modpack/datapack 只查 Modrinth v2 镜像。
+                    if (normalizedType == "mod") {
+                        add(
+                            SearchSource(CURSEFORGE_PROVIDER_ID, "CurseForge") {
+                                curseForge.searchMirror(query, gameVersion, loader, window)
+                            },
+                        )
+                    }
+                }
+                aggregateSearch(
+                    sources = sources,
+                    limit = limit,
+                    predicate = predicate,
+                    allFailedPrefix = "MCIM 国内镜像不可用",
+                    partialFailedPrefix = "部分 MCIM 国内镜像来源不可用，无法确认是否没有匹配资源",
+                )
             }
             else -> searchAll(normalizedType, query, gameVersion, loader, window, limit, predicate)
         }
@@ -176,23 +205,50 @@ class ResourceCenterV2Client(
         limit: Int,
         predicate: (ResourceProject) -> Boolean,
     ): List<ResourceProject> {
-        val providers = buildList {
-            add(MODRINTH_PROVIDER_ID)
-            if (type == "mod") add(CURSEFORGE_PROVIDER_ID)
+        val sources = buildList {
+            add(
+                SearchSource(MODRINTH_PROVIDER_ID, "Modrinth") {
+                    modrinth.search(type, query, gameVersion, loader, window)
+                },
+            )
+            if (type == "mod") {
+                add(
+                    SearchSource(CURSEFORGE_PROVIDER_ID, "CurseForge") {
+                        curseForge.search(query, gameVersion, loader, window)
+                    },
+                )
+            }
         }
+        return aggregateSearch(
+            sources = sources,
+            limit = limit,
+            predicate = predicate,
+            allFailedPrefix = "所有资源来源均不可用",
+            partialFailedPrefix = "部分资源来源不可用，无法确认是否没有匹配资源",
+        )
+    }
+
+    /**
+     * 并行拉取各来源首批窗口，按 slug/规范化名称去重后交替合并。
+     * 仅当成功来源没有任何命中且存在失败来源时抛错，避免把来源故障误报成“没有匹配资源”。
+     */
+    private suspend fun aggregateSearch(
+        sources: List<SearchSource>,
+        limit: Int,
+        predicate: (ResourceProject) -> Boolean,
+        allFailedPrefix: String,
+        partialFailedPrefix: String,
+    ): List<ResourceProject> {
         val outcomes = coroutineScope {
-            providers.map { provider ->
+            sources.map { source ->
                 async {
                     try {
-                        val projects = when (provider) {
-                            MODRINTH_PROVIDER_ID -> modrinth.search(type, query, gameVersion, loader, window)
-                            else -> curseForge.search(query, gameVersion, loader, window)
-                        }
-                        SearchOutcome(provider, projects.filter(predicate).distinctBy(::projectDedupeKey), null)
+                        val projects = source.fetch().filter(predicate).distinctBy(::projectDedupeKey)
+                        SearchOutcome(source.provider, source.label, projects, null)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (error: Throwable) {
-                        SearchOutcome(provider, emptyList(), error)
+                        SearchOutcome(source.provider, source.label, emptyList(), error)
                     }
                 }
             }.awaitAll()
@@ -200,18 +256,14 @@ class ResourceCenterV2Client(
         val failed = outcomes.filter { it.error != null }
         if (outcomes.all { it.projects.isEmpty() } && failed.isNotEmpty()) {
             val detail = failed.joinToString("；") { outcome ->
-                val label = when (outcome.provider) {
-                    MODRINTH_PROVIDER_ID -> "Modrinth"
-                    CURSEFORGE_PROVIDER_ID -> "CurseForge"
-                    else -> outcome.provider
-                }
+                val label = outcome.label.ifBlank { outcome.provider }
                 "$label：${outcome.error?.message?.takeIf(String::isNotBlank) ?: "请求失败"}"
             }
             if (failed.size == outcomes.size) {
-                throw ResourceClientException("所有资源来源均不可用：$detail", failed.first().error)
+                throw ResourceClientException("$allFailedPrefix：$detail", failed.first().error)
             }
             // 一个来源失败、另一个成功但为空：不能把来源故障误报成“没有匹配资源”。
-            throw ResourceClientException("部分资源来源不可用，无法确认是否没有匹配资源：$detail", failed.first().error)
+            throw ResourceClientException("$partialFailedPrefix：$detail", failed.first().error)
         }
         val translated = outcomes.map { outcome ->
             when (outcome.provider) {
@@ -270,6 +322,7 @@ class ResourceCenterV2Client(
         const val PROVIDER_ALL = ALL_PROVIDERS_ID
         const val PROVIDER_MODRINTH = MODRINTH_PROVIDER_ID
         const val PROVIDER_CURSEFORGE = CURSEFORGE_PROVIDER_ID
+        const val PROVIDER_MCIM = MCIM_PROVIDER_ID
 
         /** 购物清单占位版本：解析时会被忽略并替换为自动选择的真实版本。 */
         fun autoVersion(): ResourceVersion = ResourceVersion(
@@ -285,8 +338,15 @@ class ResourceCenterV2Client(
     }
 }
 
+private class SearchSource(
+    val provider: String,
+    val label: String,
+    val fetch: suspend () -> List<ResourceProject>,
+)
+
 private data class SearchOutcome(
     val provider: String,
+    val label: String,
     val projects: List<ResourceProject>,
     val error: Throwable?,
 )

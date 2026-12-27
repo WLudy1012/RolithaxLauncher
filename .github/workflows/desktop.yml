@@ -173,6 +173,9 @@ jobs:
           Copy-Item shared/build/schema-native/bin/rolithax_schema.dll shared/build/bin/mingwX64/releaseShared/
           python windows/tests/core_smoke.py shared/build/bin/mingwX64/releaseShared/rolithax_core.dll
 
+      - name: 验证 Windows 更新下载和连接凭据
+        run: dotnet run --project windows/tests/UpdateTests -c Release
+
       - name: 发布 WinUI 3 自包含应用
         working-directory: windows
         env:

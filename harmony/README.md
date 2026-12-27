@@ -4,7 +4,9 @@
 
 连接使用系统信任的 HTTPS 证书。保存连接时，API Key 和对应地址由 Asset Store Kit 管理，密钥仅在连接时读取。关闭连接会取消请求并清理会话。RCP 禁止自动重定向，避免密钥发往其他地址。修改请求取消或超时后，Daemon 可能已经执行，请先刷新确认状态。
 
-REST JSON 响应按字节限制为 4 MiB，接收完成后再解码 UTF-8。文件下载先写入应用缓存，再通过文件选择器保存。上传使用 Daemon 分片接口。控制台使用 SignalR JSON 长轮询，Daemon 需要启用该传输方式。连接目前使用 API Key。
+REST JSON 响应按字节限制为 4 MiB，接收完成后再解码 UTF-8。文件下载按顺序写入应用缓存。响应提供未压缩文件的长度时，客户端会核对实际写入字节数，写入或校验失败时停止保存。上传使用 Daemon 分片接口。控制台使用 SignalR JSON 长轮询，Daemon 需要启用该传输方式。连接目前使用 API Key。控制台最多保留最近 250 条记录，约每 80 毫秒刷新一次。切到后台时关闭订阅，回到此前在线或连接中的控制台时恢复订阅，不自动重发命令。
+
+在仓库根目录使用 Node.js 24 运行 `node --test harmony/tests/daemon.test.mjs`，可在模拟传输上验证分帧、握手取消、日志容量、文件顺序和写入失败。
 
 安装 JDK、支持 OHOS 的 Kuikly Kotlin/Native 工具链和 [HarmonyOS SDK](https://developer.huawei.com/consumer/cn/download/)。工程目标为 HarmonyOS 5.1.0 API 18，最低兼容 API 12，当前只打包 ARM64。将 `OHOS_SDK_HOME` 指向包含 `native` 的 SDK 根目录，在仓库根目录运行 `./gradlew -p harmony/kmp-domain prepareHarmonyNative`，Windows 使用 `gradlew.bat`。任务生成共享领域库和 C 头文件，把领域库及配套 C++ 运行库复制到 `entry/libs/arm64-v8a`。
 

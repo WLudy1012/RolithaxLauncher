@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Rolithax Launcher</string>
+    <string name="scan_close">关闭扫码</string>
+    <string name="scan_title">扫描配对二维码</string>
+    <string name="scan_subtitle">连接 MSLX Daemon</string>
+    <string name="scan_hint">将二维码放入取景框内</string>
+    <string name="scan_detail">保持手机稳定，识别后会自动填充连接信息</string>
+    <string name="scan_format">仅支持 Rolithax 配对码</string>
 </resources>

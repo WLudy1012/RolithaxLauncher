@@ -77,6 +77,7 @@ internal class SharedDaemonConnection(
     private val lifetime = Job()
     private val transportDispatcher = Dispatcher()
     private val http = HttpClient(OkHttp) {
+        followRedirects = false
         engine {
             preconfigured = source.newBuilder().connectionPool(ConnectionPool()).dispatcher(transportDispatcher).build()
             config { dispatcher(transportDispatcher) }
@@ -119,7 +120,7 @@ internal class SharedDaemonConnection(
                 cause.any { it is ConnectException } -> "无法连接到 Daemon，请检查地址、端口和网络"
                 else -> "Daemon 网络连接失败"
             }
-            throw IllegalStateException(message)
+            throw IllegalStateException(message, e)
         }
 
     suspend fun javaList(refresh: Boolean): List<LocalJava> = request("获取 Java 列表失败") {

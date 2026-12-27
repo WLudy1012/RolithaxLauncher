@@ -36,4 +36,16 @@ class ResourceFilterPolicyTest {
         val anyClient = serverOnly.copy(serverOnly = false)
         assertTrue(keepResourceForFilter(project("modrinth", serverCompatible = false), anyClient))
     }
+
+    @Test
+    fun mcimProjectsKeepCanonicalProviderFilteringRules() {
+        val mcim = ResourceFilter(type = "mod", gameVersion = "1.21.1", loader = "fabric", serverOnly = true, providerId = "mcim")
+        // MCIM 返回的 CurseForge 项目仍按 CF 规则不被项目级近似值隐藏；Modrinth 项目仍严格按适配服务端过滤。
+        assertTrue(keepResourceForFilter(project("curseforge", serverCompatible = false), mcim))
+        assertFalse(keepResourceForFilter(project("modrinth", serverCompatible = false), mcim))
+        assertTrue(keepResourceForFilter(project("modrinth", serverCompatible = true), mcim))
+        assertFalse(keepResourceForFilter(project("curseforge", type = "plugin"), mcim))
+        assertFalse(keepResourceForFilter(project("modrinth", type = "plugin"), mcim))
+        assertTrue(keepResourceForFilter(project("modrinth", serverCompatible = false), mcim.copy(serverOnly = false)))
+    }
 }

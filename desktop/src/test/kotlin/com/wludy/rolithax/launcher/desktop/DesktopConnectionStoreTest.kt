@@ -1,5 +1,6 @@
 package com.wludy.rolithax.launcher.desktop
 
+import java.nio.file.Files
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
@@ -37,18 +38,21 @@ class DesktopConnectionStoreTest {
 
     @Test
     fun metadataWriteFailureCleansCredential() {
-        val parent = temp.newFile("not-a-directory").toPath()
-        val secrets = FakeSecrets()
-        val store = DesktopConnectionStore(parent.resolve("daemons.json"), secrets)
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets().apply { onPut = { Files.createDirectory(file) } }
+        val store = DesktopConnectionStore(file, secrets)
         assertFailsWith<Exception> { store.add("测试", "https://example.invalid", false, "", "test-secret-value") }
         assertTrue(secrets.values.isEmpty())
     }
 
     @Test
     fun failedRollbackProvidesOnlyCleanupIdentifier() {
-        val parent = temp.newFile("not-a-directory").toPath()
-        val secrets = FakeSecrets().apply { failDelete = true }
-        val store = DesktopConnectionStore(parent.resolve("daemons.json"), secrets)
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets().apply {
+            failDelete = true
+            onPut = { Files.createDirectory(file) }
+        }
+        val store = DesktopConnectionStore(file, secrets)
         val error = assertFailsWith<OrphanedCredentialException> {
             store.add("测试", "https://example.invalid", false, "", "test-secret-value")
         }
@@ -82,13 +86,56 @@ class DesktopConnectionStoreTest {
         assertTrue(store.list().isEmpty())
         assertFalse(java.nio.file.Files.readString(file).contains(saved.id))
     }
+    @Test
+    fun oversizedMetadataIsRejectedBeforeChangingTheKeyring() {
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets()
+        val store = DesktopConnectionStore(file, secrets)
+        val first = store.add("A", "https://example.invalid", false, "", "first")
+        secrets.onPut = { error("不应写入密钥库") }
+        assertFailsWith<IllegalArgumentException> {
+            store.add("测".repeat(350_000), "https://example.invalid", false, "", "second")
+        }
+        assertEquals(listOf(first), store.list())
+        assertEquals(mapOf(first.id to "first"), secrets.values)
+    }
+
+    @Test
+    fun duplicatedIdsCannotRemoveAStoredCredential() {
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets()
+        val store = DesktopConnectionStore(file, secrets)
+        val first = store.add("A", "https://example.invalid", false, "", "first")
+        val record = Files.readString(file).removeSurrounding("[", "]")
+        val duplicate = "[$record,$record]"
+        Files.writeString(file, duplicate)
+        assertFailsWith<IllegalArgumentException> { store.remove(first.id) }
+        assertEquals(duplicate, Files.readString(file))
+        assertEquals("first", secrets.values[first.id])
+    }
+
+    @Test
+    fun removingAnUnknownConnectionDoesNotTouchAnotherCredential() {
+        val file = temp.root.toPath().resolve("daemons.json")
+        val secrets = FakeSecrets()
+        val id = java.util.UUID.randomUUID().toString()
+        secrets.put(id, "unrelated")
+        DesktopConnectionStore(file, secrets).remove(id)
+        assertEquals("unrelated", secrets.get(id))
+        assertFalse(Files.exists(file))
+    }
 }
 
 private class FakeSecrets : DesktopSecrets {
     val values = mutableMapOf<String, String>()
     var failPut = false
     var failDelete = false
-    override fun put(id: String, key: String) { if (failPut) error("unavailable"); values[id] = key }
+    var onPut: () -> Unit = {}
+    override fun put(id: String, key: String) {
+        if (failPut) error("unavailable")
+        values[id] = key
+        onPut()
+    }
     override fun get(id: String): String = values.getValue(id)
     override fun delete(id: String) { if (failDelete) error("unavailable"); values.remove(id) }
 }

@@ -215,7 +215,7 @@ private fun PanelProfiles(
         error?.let { item("error") { WorkspaceError("操作失败", it, "关闭", onClear) } }
         if (ready && profiles.isEmpty() && !storageError) item("empty") {
             RolithaxEmptyState(Icons.Filled.Share, "还没有面板连接", "连接 MCSL Future、MCSManager 10 或 Pterodactyl。",
-                "添加面板", onAdd)
+                actionLabel = "添加面板", onAction = onAdd)
         }
         items(profiles, key = PanelProfile::id) { profile ->
             RolithaxCard(Modifier.fillMaxWidth()) {
@@ -251,7 +251,7 @@ private fun PanelInstances(
         error?.let { item("error") { WorkspaceError("读取面板失败", it, "重试", onRetry) } }
         if (servers.isEmpty() && !busy && error == null) item("empty") {
             RolithaxEmptyState(Icons.Filled.Share, "没有可管理的实例", "确认当前凭据在面板上有对应实例的访问权限。",
-                "刷新", onRetry)
+                actionLabel = "刷新", onAction = onRetry)
         }
         items(servers, key = { "server:${it.nodeId}:${it.id}" }) { server ->
             RolithaxCard(Modifier.fillMaxWidth()) {

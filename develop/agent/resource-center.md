@@ -10,6 +10,7 @@
 - **CurseForge**：无需用户配置 Key。通过 MSLAPI `GET /v4/software/cf_token` 获取公共令牌（Base64，解码后仅作为 `x-api-key` 请求头发送）并缓存 12 小时（401/403 清除缓存，失败 30 秒短路）；优先走 MCIM CurseForge 镜像（`mod.mcimirror.top/curseforge/v1`），失败回退官方 `api.curseforge.com`。用户自行配置的 Key 只发送给官方 API，绝不发送给镜像；有个人 Key 时官方优先，失败后可回退公共令牌镜像。令牌只是请求头，不写入日志、错误文案或配置。项目详情在镜像 404 后继续回退官方；介绍请求只有在两条路由都明确 404（或 200 但无内容）时才视为“确认无介绍”并降级为空，5xx/网络失败/令牌异常等其他双路由失败必须抛错供详情页重试，不能显示成该来源没有介绍。
 - **中文简介**：搜索/详情通过 MCIM 的 `translate/modrinth`、`translate/curseforge` 批量或单条翻译；超时或失败保留原文，不阻塞结果。
 - **聚合去重**：默认来源为“全部来源”，并行获取 Modrinth 与 CurseForge 首批结果，按 `slug`（缺省时按规范化名称）去重，再交替合并排序；用户也可单独选择 Modrinth 或 CurseForge。聚合窗口一次取首批（每来源最多 30 项），避免两套独立游标分页错位。若某来源失败且所有成功来源都没有命中，聚合层抛“部分资源来源不可用”错误供 UI 显示与重试，不能把来源故障误报成“没有匹配资源”。
+- **MCIM 国内镜像来源（`mcim`）**：独立可选来源，显示名「MCIM 国内镜像」。搜索只走国内镜像接口：Modrinth v2 镜像 `mod.mcimirror.top/modrinth/v2`（支持 mod/plugin/modpack/datapack）与 CurseForge v1 镜像 `mod.mcimirror.top/curseforge/v1`（仅 mod，沿用 MSLAPI 公共令牌与缓存/401 刷新逻辑，不读取个人 Key、不请求官方搜索）。失败不回退官方搜索：全部失败报“MCIM 国内镜像不可用”；成功来源为空且另一来源失败时报“部分 MCIM 国内镜像来源不可用…”。返回项目 `providerId` 规范化为 `modrinth`/`curseforge`，详情/版本/解析/购物车/安装复用既有 canonical 链路；`mcim` 仅约束搜索，详情/解析仍按 canonical 来源既有策略（Modrinth 官方优先→镜像回退；CurseForge 镜像优先→官方回退）。`all` 仍只聚合 Modrinth + CurseForge 两个 canonical 来源（内部各自已含 MCIM 镜像回退），不额外并入 `mcim`，避免重复查询与破坏既有失败语义；Android、Linux、Windows 三端语义一致（Android 镜像专用 CF 的 401/403 只失效公共令牌缓存、下次请求刷新，shared 则在同一请求内换令牌重试一次；Android 错误前缀为“MCIM 国内镜像不可用：部分资源来源不可用…”，shared 为“部分 MCIM 国内镜像来源不可用…”）；需要只走国内接口搜索时显式选择 `mcim`。
 - **下载镜像**：Android 本机安装器与 Rolithax Daemon 插件都按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（Modrinth `/resources/modrinth/...`、CurseForge `/resources/curseforge/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。整合包清单中的每个 `downloads` 候选都会逐一尝试，不再只使用第一个地址。
 - CurseForge 的 `gameVersions` 标签含 `Client`/`Server` 时用于判断服务端兼容性（仅 Client 为不兼容，含 Server 为兼容，都无标签按未知兼容处理）。项目级 `serverCompatible` 只是 `latestFiles` 的近似展示值：Android mediator、全部来源/单来源过滤、shared 搜索与解析器都不会据此隐藏或短路 CurseForge 项目；解析时继续加载文件列表，按每个文件的 Client/Server 标签过滤并允许回溯旧版本。Windows 列表对 CF 该近似值只标注“来源标记仅客户端（以文件标签为准）”，不当作最终结论。`releaseType` 1/2/3 映射为 release/beta/alpha；`fileDate` 作为发布时间；`downloadUrl` 为空或空白时按 fileId 构造 `edge.forgecdn.net/files/{id/1000}/{id%1000}/{fileName}`（余数不补零）。
 - CurseForge 提供模组搜索、详情、版本与安装（`plugin`/`datapack` 仍只来自 Modrinth）：Android（本机/远端）使用 app 内 Provider/Repository 与共享 `ResourceResolver`，本机由 app 安装器处理；Windows 与 Linux 通过共享 KMP `ResourceCenterV2Client` 查询与解析；Daemon 侧由 Rolithax 插件（**v1.4.0+**，当前已发布 v1.4.0）校验 CurseForge 元数据、依赖、SHA-1 与环境标签，并通过上述国内镜像下载。旧版插件会拒绝 CurseForge provider，因此界面会提示更新插件。插件校验 Modrinth 元数据时同样官方 v3 优先、失败回退 MCIM v2 镜像。
@@ -42,12 +43,16 @@
 - Android 本机数据包安装目录以实例根目录实际 `server.properties` 的 `level-name` 为准（缺失/空白才回退 `instance.json` 的 levelName，再回退 `world`），应用内 `server.properties` 编辑器改过存档名后也能正确落到 `<level-name>/datapacks/`。
 - 安装：Android 本机由 `LocalResourceInstaller` 流式下载、校验、暂存、提交与失败回滚；远端实例由客户端把解析出的 entries（含 provider）提交给插件，保持 `gameVersion`/`loader` 与解析结果一致。插件端会重新校验版本/依赖、校验摘要与长度，全部通过才提交文件。
 
+### 整合包写入
+
+Android 本机安装与 MSLX 扩展都先核对文件路径、大小和摘要。每个包单独暂存，按 `overrides`、`server-overrides` 顺序叠加，仅替换重名的默认项。保留用户已经存在的配置，安装中断时回滚本次写入，恢复失败时保留可恢复副本。文件布局见 [Modrinth 整合包格式](https://support.modrinth.com/en/articles/8802351-modrinth-modpack-format-mrpack)。
+
 ## 跨平台实现
 
-- **共享核心**：`shared/src/commonMain` 的 `ResourceResolver`（纯 Kotlin 自动解析器，Android 与桌面/Windows 共用）、`ResourceCenterV2Client`（Ktor：Modrinth/CurseForge 搜索与详情、统一去重、翻译、resolve）；`ResourceModels` 为公共模型。Android app 复用同一 `ResourceCenterV2Client` 的数据语义（Provider/镜像/Resolver 实现同源移植）。
-- **Android**：资源中心页面与 `ResourceCenterViewModel` 负责搜索、详情、目标选择、清单、解析与安装；本机与远端（经插件）均支持。
-- **Linux**：`desktop` 的 `DesktopController` + `Main.kt` 使用 `ResourceCenterV2Client`，具备搜索、详情页、清单、自动解析结果与确认安装；不再有 Modrinth 版本列表手选。
-- **Windows**：`shared/src/mingwX64Main` 桥新增 `resourceSearch`/`resourceDetail`/`resourceResolve`/`resourceInstallResolved` RPC；`windows/ServerResources.cs` 实现对应 WinUI 搜索、详情页、清单、自动解析与安装。
+- **共享核心**：`shared/src/commonMain` 的 `ResourceResolver`（纯 Kotlin 自动解析器，Android 与桌面/Windows 共用）、`ResourceCenterV2Client`（Ktor：Modrinth/CurseForge 搜索与详情、统一去重、翻译、resolve，支持独立 `mcim` 国内镜像搜索）；`ResourceModels` 为公共模型。Android app 复用同一 `ResourceCenterV2Client` 的数据语义（Provider/镜像/Resolver 实现同源移植）。
+- **Android**：资源中心页面与 `ResourceCenterViewModel` 负责搜索、详情、目标选择、清单、解析与安装；本机与远端（经插件）均支持；来源选择含 Modrinth / CurseForge / MCIM 国内镜像 / 全部来源（全部来源只聚合 Modrinth+CurseForge）。
+- **Linux**：`desktop` 的 `DesktopController` + `Main.kt` 使用 `ResourceCenterV2Client`，具备搜索、详情页、清单、自动解析结果与确认安装；不再有 Modrinth 版本列表手选；来源下拉含 MCIM 国内镜像。
+- **Windows**：`shared/src/mingwX64Main` 桥新增 `resourceSearch`/`resourceDetail`/`resourceResolve`/`resourceInstallResolved` RPC；`windows/ServerResources.cs` 实现对应 WinUI 搜索、详情页、清单、自动解析与安装；来源下拉含 MCIM 国内镜像。
 - **Daemon 插件**：`ResourceInstallService` 接受 `provider=modrinth|curseforge`，CF 仅 mod；服务端重新读取公开元数据校验 gameVersion/loader/服务端环境/SHA-1/依赖后，按镜像候选下载。
 
 ## 缓存与刷新

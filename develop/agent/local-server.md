@@ -30,6 +30,12 @@ filesDir/rolithax/
 
 实例目录名必须经过消毒、长度限制和路径边界校验。删除、导入、恢复和重命名都不能越过允许的实例根目录；运行中的实例禁止删除或迁移。
 
+### 并发与配置保存
+
+`LocalInstanceAccess` 按目录名协调创建、启动、删除、安装和配置写入。不同实例可独立处理。备份和恢复独占本机实例操作，启动中和运行中的服务端必须先停止。操作失败或取消后释放占用。目录查找排除隐藏暂存目录和越界链接，列表里的磁盘用量最多缓存 15 秒。
+
+`LocalConfigFiles` 只允许编辑受支持的文件，单文件上限 2 MiB。加载失败不能用空文本保存。保存前复查内容，外部修改后先重新加载。
+
 ## 引擎选择
 
 本机开服通过 `LocalServerManager` 收敛实例解析、文件补全、运行时校验和引擎选择：
@@ -57,6 +63,8 @@ Native 层使用 `dlopen` 加载 `libjvm.so`，查找 `JNI_CreateJavaVM`，再�
 Android 应用按需从 RolithaxLauncher 的 CNB 镜像或 GitHub 仓库下载 `runtimes/android` 中的归档。安装前校验 SHA-256 和归档结构。
 
 ## 保活和网络
+
+CPU 唤醒锁每次申请 30 分钟，按 20 分钟周期在服务运行期间续期。停止与启动失败时取消续期并释放锁。[Android 唤醒锁建议](https://developer.android.com/develop/background-work/background-tasks/awake/wakelock/best-practices)
 
 本机服务端使用前台服务和常驻通知保活，通知提供停止入口。可选的屏幕常亮、唤醒锁、局域网/热点和防火墙诊断只负责提示或经过明确授权的操作；没有 root、Shizuku 或系统权限时不得宣称已经修改系统防火墙。
 

@@ -87,8 +87,9 @@ object LocalServerRuntime {
     @Volatile
     private var appContext: Context? = null
 
-    @Volatile
+    private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60 * 1000
     private var wakeLock: PowerManager.WakeLock? = null
+    private var renewal: Job? = null
 
     @Volatile
     var currentServerName: String = ""
@@ -112,8 +113,8 @@ object LocalServerRuntime {
 
     fun isStarting(): Boolean = synchronized(lifecycleLock) { startingDirName.isNotEmpty() }
 
-    internal fun deleteGuarded(dirName: String, block: () -> Unit): Result<Unit> = synchronized(lifecycleLock) {
-        runCatching {
+    internal fun deleteGuarded(dirName: String, block: () -> Unit): Result<Unit> = runCatching {
+        LocalInstanceAccess.write(dirName) {
             check(!isRunningOrStarting(dirName)) { "本地实例正在启动或运行，请停止后再删除" }
             block()
         }
@@ -312,8 +313,11 @@ object LocalServerRuntime {
 
     /** 启动真正成功（或取消前引擎已运行）：发布运行态与启动成功标记。 */
     private fun markStarted(chosen: LocalEngine, environment: LocalServerEnvironment) {
-        _running.value = chosen.running.value
-        _startedOnce.value = true
+        synchronized(lifecycleLock) {
+            if (engine !== chosen) return
+            _running.value = chosen.running.value
+            _startedOnce.value = true
+        }
         runCatching { environment.refreshJvmState() }
     }
 
@@ -361,21 +365,36 @@ object LocalServerRuntime {
         engine?.takeIf { currentDirName == dirName && it.running.value }
     }
 
-    private fun acquireWakeLock(context: Context) {
-        if (wakeLock?.isHeld == true) return
-        val manager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        wakeLock = runCatching {
+    private fun acquireWakeLock(context: Context) = synchronized(lifecycleLock) {
+        if (wakeLock?.isHeld == true) return@synchronized
+        val manager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@synchronized
+        val lock = runCatching {
             manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Rolithax:LocalServer").apply {
                 setReferenceCounted(false)
-                acquire()
+                acquire(WAKE_LOCK_TIMEOUT_MS)
             }
-        }.onFailure { AppLogger.w("LocalEngine", "申请 CPU 唤醒锁失败", it) }.getOrNull()
+        }.onFailure { AppLogger.w("LocalEngine", "申请 CPU 唤醒锁失败", it) }.getOrNull() ?: return@synchronized
+        wakeLock = lock
+        renewal?.cancel()
+        renewal = scope.launch {
+            while (true) {
+                delay(WAKE_LOCK_TIMEOUT_MS * 2 / 3)
+                synchronized(lifecycleLock) {
+                    if (wakeLock !== lock || (startingDirName.isEmpty() && engine?.running?.value != true)) return@launch
+                    runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+                        .onFailure { AppLogger.w("LocalEngine", "续期 CPU 唤醒锁失败", it) }
+                }
+            }
+        }
     }
 
-    private fun releaseWakeLock() {
-        val lock = wakeLock ?: return
+    private fun releaseWakeLock() = synchronized(lifecycleLock) {
+        renewal?.cancel()
+        renewal = null
+        val lock = wakeLock ?: return@synchronized
         wakeLock = null
         runCatching { if (lock.isHeld) lock.release() }
+        Unit
     }
 
     /** 用户离开 App/任务被划掉时不做任何事：前台服务会让进程继续存活。 */

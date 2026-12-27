@@ -975,11 +975,13 @@ private fun ResourceContent(
                         ResourceCenterV2Client.PROVIDER_ALL to "全部来源",
                         ResourceCenterV2Client.PROVIDER_MODRINTH to "Modrinth",
                         ResourceCenterV2Client.PROVIDER_CURSEFORGE to "CurseForge",
+                        ResourceCenterV2Client.PROVIDER_MCIM to "MCIM 国内镜像",
                     ),
                     enabled = !state.busy && !state.resourceSearching,
                     onSelect = onProviderChange,
                     modifier = Modifier.weight(0.9f),
                 )
+                // 仅单独选择 CurseForge 时限制为 mod；MCIM 国内镜像允许 mod/plugin/modpack/datapack。
                 val typeOptions = RESOURCE_TYPES
                     .filter { state.resourceProviderId != ResourceCenterV2Client.PROVIDER_CURSEFORGE || it == "mod" }
                     .map { it to resourceTypeLabel(it) }
@@ -1004,6 +1006,11 @@ private fun ResourceContent(
                     enabled = !state.busy && !state.resourceSearching,
                 ) { Text(if (state.resourceSearching) "搜索中…" else "搜索") }
             }
+            Text(
+                resourceProviderDescription(state.resourceProviderId),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = state.resourceTargetVersion,
@@ -1070,7 +1077,15 @@ private fun ResourceContent(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("来源：Modrinth / CurseForge · 仅显示服务端可用项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (state.resourceProviderId == ResourceCenterV2Client.PROVIDER_MCIM) {
+                                    "来源：MCIM 国内镜像（按 Modrinth / CurseForge 归源） · 仅显示服务端可用项"
+                                } else {
+                                    "来源：Modrinth / CurseForge · 仅显示服务端可用项"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     if (!state.resourceHasSearched && !state.resourceSearching && state.resourceProjects.isEmpty()) {

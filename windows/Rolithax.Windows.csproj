@@ -17,7 +17,7 @@
     <RootNamespace>Rolithax.Windows</RootNamespace>
     <!-- 发布构建通过 -p:Version 注入真实版本；0.0.0 表示开发构建，不启用自动更新检查 -->
     <Version>0.0.0</Version>
-    <DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);build/**;tests/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" GeneratePathProperty="true" />

@@ -21,6 +21,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.coroutineScope
@@ -37,10 +38,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val store = container.settingsStore
     val loadedSettings = container.settings
 
-    val settings = store.settingsFlow.stateIn(
+    val settings = loadedSettings.filterNotNull().stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        AppSettings(),
+        loadedSettings.value ?: AppSettings(),
     )
 
     val daemonStatuses = container.daemonRegistry.statuses
@@ -51,6 +52,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (!_refreshingConnections.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
             try {
+                if (settings.value.daemonDecodeFailed) store.retryDaemons()
                 val current = store.settingsFlow.first()
                 container.daemonRegistry.sync(current)
                 coroutineScope {
@@ -68,6 +70,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val message = _message.asSharedFlow()
+
+    fun clearUnreadableDaemons() {
+        viewModelScope.launch {
+            try {
+                val cleared = store.clearUnreadableDaemons()
+                _message.emit(if (cleared) "已清除失效配置，可以重新添加连接。" else "已重新读取，保留现有连接。")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                AppLogger.w("Settings", "清除失效连接配置失败", error)
+                _message.emit("无法清除配置，请重试。")
+            }
+        }
+    }
 
     fun setTheme(mode: ThemeMode, seedColor: Long) {
         viewModelScope.launch {

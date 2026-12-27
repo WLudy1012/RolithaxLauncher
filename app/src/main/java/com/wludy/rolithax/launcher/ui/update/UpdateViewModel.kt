@@ -9,7 +9,6 @@ import com.wludy.rolithax.launcher.RolithaxApplication
 import com.wludy.rolithax.launcher.data.AppLogger
 import com.wludy.rolithax.launcher.data.AppUpdateInfo
 import com.wludy.rolithax.launcher.data.UpdateChannel
-import com.wludy.rolithax.launcher.data.remote.ApiClient
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,13 +23,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 data class UpdateUiState(
     val checking: Boolean = false,
@@ -65,7 +59,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 进行中的 APK 下载任务；用于取消与状态收尾。 */
     private var downloadJob: Job? = null
-    private var downloadGeneration = 0L
+    @Volatile private var downloadGeneration = 0L
 
     init {
         _state.update { it.copy(currentVersion = currentVersion) }
@@ -212,7 +206,14 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(downloadProgress = 0f, progressIndeterminate = false) }
                     try {
                         downloaded = withContext(Dispatchers.IO) {
-                            downloadToFile(context, source.url, source.sha256, generation)
+                            ApkDownloader.download(File(context.filesDir, "apks"), source.url, source.sha256) { progress ->
+                                _state.update {
+                                    if (generation == downloadGeneration) it.copy(
+                                        downloadProgress = progress ?: 0f,
+                                        progressIndeterminate = progress == null,
+                                    ) else it
+                                }
+                            }
                         }
                         lastError = null
                         break
@@ -220,7 +221,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                         throw e
                     } catch (e: Exception) {
                         lastError = e
-                        AppLogger.w("Update", "下载源失败，尝试下一个：${source.url}", e)
+                        AppLogger.w("Update", "下载源 ${source.url.toHttpUrlOrNull()?.host} 失败（${e.javaClass.simpleName}）")
                     }
                 }
             } finally {
@@ -239,8 +240,9 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 // 不清空 update：用户取消系统安装器后回到应用仍可重试，强制更新不会被绕过
                 installApk(context, file)
             } else {
-                AppLogger.w("Update", "APK 下载失败（所有源均失败）", lastError)
-                _message.tryEmit("APK 下载失败：${lastError?.message ?: "未知错误"}")
+                AppLogger.w("Update", "所有下载源均失败（${lastError?.javaClass?.simpleName}）")
+                val reason = (lastError as? IllegalStateException)?.message ?: "请检查网络或存储空间后重试"
+                _message.tryEmit("APK 下载失败：$reason")
             }
         }
         downloadJob = job
@@ -258,94 +260,6 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 一个下载候选：地址与该地址对应的 SHA-256 必须成对出现。 */
     private data class UpdateSource(val url: String, val sha256: String)
-
-    /**
-     * 下载 APK 到 filesDir/apks/rolithax-update.apk（带进度回调）。
-     *
-     * 重定向由本方法自行逐跳处理：每一跳都必须是白名单内的 HTTPS 443 地址。
-     * 不能交给 OkHttp 自动跟随——那样只能校验最终地址，中间的不可信跳转仍会收到请求，
-     * 与「下载域名每一次重定向后都要校验」的契约不符。
-     */
-    private suspend fun downloadToFile(context: Context, url: String, expectedSha256: String, generation: Long): File {
-        var current = trustedUpdateUrl(url.toHttpUrlOrNull())
-            ?: throw IllegalStateException("下载地址不受信任")
-        var redirects = 0
-        while (true) {
-            val request = Request.Builder()
-                .url(current)
-                .header("User-Agent", ApiClient.USER_AGENT)
-                .build()
-            val response = updateDownloadClient.newCall(request).execute()
-            if (response.code in UPDATE_REDIRECT_CODES) {
-                val location = response.header("Location")
-                response.close()
-                if (location.isNullOrBlank() || redirects >= MAX_UPDATE_REDIRECTS) {
-                    throw IllegalStateException("下载重定向无效或次数过多")
-                }
-                redirects++
-                current = trustedUpdateUrl(current.resolve(location))
-                    ?: throw IllegalStateException("下载跳转到非信任地址：$location")
-                continue
-            }
-            response.use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
-                val body = r.body ?: throw IllegalStateException("响应为空")
-                val total = body.contentLength()
-                if (generation == downloadGeneration) _state.update { it.copy(progressIndeterminate = total <= 0) }
-                val dir = File(context.filesDir, "apks").apply { mkdirs() }
-                val nonce = java.util.UUID.randomUUID().toString()
-                val target = File(dir, "rolithax-update-$nonce.apk")
-                val partial = File(dir, "rolithax-update-$nonce.apk.part")
-                partial.delete()
-                val digest = MessageDigest.getInstance("SHA-256")
-                try {
-                    body.byteStream().use { input ->
-                        partial.outputStream().use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var downloaded = 0L
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) continue
-                                output.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
-                                downloaded += read
-                                if (total > 0) {
-                                    if (generation == downloadGeneration) {
-                                        _state.update {
-                                            it.copy(downloadProgress = downloaded.toFloat() / total)
-                                        }
-                                    }
-                                }
-                            }
-                            if (total >= 0 && downloaded != total) {
-                                throw IllegalStateException("下载内容不完整：期望 $total 字节，实际 $downloaded 字节")
-                            }
-                        }
-                    }
-                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) {
-                        throw IllegalStateException("APK SHA-256 校验失败")
-                    }
-                    if (!hasZipMagic(partial)) throw IllegalStateException("下载内容不是有效的 APK")
-                    if (target.exists() && !target.delete()) throw IllegalStateException("无法替换旧 APK")
-                    if (!partial.renameTo(target)) throw IllegalStateException("无法提交已校验 APK")
-                    return target
-                } catch (error: Throwable) {
-                    partial.delete()
-                    throw error
-                }
-            }
-        }
-    }
-
-    /** 校验文件开头是否为 ZIP/APK 魔数（PK\x03\x04）。 */
-    private fun hasZipMagic(file: File): Boolean = runCatching {
-        val magic = ByteArray(4)
-        java.io.FileInputStream(file).use { it.read(magic) }
-        magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() && magic[2] == 0x03.toByte() && magic[3] == 0x04.toByte()
-    }.getOrDefault(false)
 
     /** 通过 FileProvider 拉起系统安装器。 */
     private fun installApk(context: Context, file: File) {
@@ -366,52 +280,4 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     }
 }
 
-private val TRUSTED_UPDATE_HOSTS = setOf(
-    "github.com",
-    "www.github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-)
-
-/** 下载重定向上限：与其它下载器一致，超过即失败关闭。 */
-private const val MAX_UPDATE_REDIRECTS = 5
-
-private val UPDATE_REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
-
-/** 发布摘要统一为小写 SHA-256（64 位十六进制）。 */
 private val SHA256 = Regex("[0-9a-f]{64}")
-
-/**
- * 更新 APK 下载客户端：关闭自动重定向，由调用方逐跳校验目标地址；
- * 关闭跨协议跳转，避免 HTTPS 被降级到 HTTP。
- */
-private val updateDownloadClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-}
-
-/**
- * 更新 APK 允许的下载域名，防止任意主机拉起安装。
- * CNB 的 Release 链接会 302 到 asset.cnb.cool，因此 cnb.cool 及其子域都要放行；
- * 只匹配精确域名或 `.cnb.cool` 后缀，避免 evilcnb.cool 之类的相似域名。
- */
-internal fun isTrustedUpdateHost(host: String?): Boolean {
-    val h = host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
-    return h in TRUSTED_UPDATE_HOSTS || h == "cnb.cool" || h.endsWith(".cnb.cool")
-}
-
-/**
- * 更新下载地址校验：白名单域名 + HTTPS + 默认 443 端口 + 不带内嵌凭据。
- * 与 [isTrustedUpdateHost] 一起构成「每次重定向后校验」的落点；不合法的地址返回 null。
- */
-internal fun trustedUpdateUrl(url: HttpUrl?): HttpUrl? = url?.takeIf {
-    it.isHttps &&
-        it.port == 443 &&
-        it.username.isEmpty() &&
-        it.password.isEmpty() &&
-        isTrustedUpdateHost(it.host)
-}

@@ -23,6 +23,7 @@ import com.wludy.rolithax.launcher.data.model.SystemStatsEnvelope
 class SystemMonitorClient(
     private val baseUrl: String,
     private val apiKey: String,
+    private val trustedCertificates: Map<String, String> = emptyMap(),
     private val onStats: (NodeStatsPayload) -> Unit,
 ) : ReconnectingHubClient("SystemHub") {
 
@@ -30,7 +31,7 @@ class SystemMonitorClient(
         val connection = HubConnectionBuilder
             .create("${baseUrl.trimEnd('/')}/api/hubs/system")
             .withHeader("x-api-key", apiKey)
-            .setHttpClientBuilderCallback { builder -> ApiClient.configureDaemonHttpClient(builder) }
+            .setHttpClientBuilderCallback { builder -> DaemonTls.configure(builder, baseUrl, trustedCertificates) }
             .build()
         connection.on(
             "ReceiveSystemStats",

@@ -33,6 +33,9 @@
 27. **资源详情错误与主操作复核整改**：CurseForge 介绍的双路由失败精确区分：只有两条路由都明确 404（或 200 无内容）才降级为空介绍；5xx、网络失败、令牌异常等其他失败在 Android/shared 均向上抛错，详情页显示失败与重试，不再显示“暂无介绍”。Android 详情页把“加入安装清单/从安装清单移除”主操作移到首屏顶部（标题与摘要之后、自动决策/完整介绍之前），长介绍无需滚到底；Windows/Linux 原已在顶部。补 Android CF 介绍双路由 503 抛错/双 404 降级测试，shared 对应两项测试；更新模拟器最终截图。
 28. **插件发布与镜像/失败语义复核整改**：Rolithax 插件 v1.4.0 正式发布（GitHub + CNB；DLL/ZIP 与四平台 Worker），README 当前发布与 CurseForge/镜像功能同步；插件 Modrinth 安装元数据改为官方 v3 优先、失败回退 MCIM v2 镜像（主机/路径白名单限定），补镜像端到端安装测试。Android CF 介绍用显式成功包装区分“200 data=null 确认无介绍”与失败（不再误报未配置 Key），补空内容测试。Android 与 shared 聚合搜索在“一个来源失败、另一个成功但为空”时抛“部分资源来源不可用”供 UI 报错重试，补双向测试。修正 Android 适配说明、Windows CF 近似标签与 resource-center 文档；Android 列表/详情不再把 CF 近似值标为“仅客户端”。
 29. **跨来源 pending 依赖去重复核整改**：两个不同来源的根各自声明等价必需依赖（如 Modrinth 根→Modrinth Fabric API，CurseForge 根→CurseForge Fabric API）时，依赖在根全部选定后才分配；`applyRequiredDependency` 现将尚未分配的 pending 目标按 slug/规范化名称身份合并，保留先入队项并合并 requiredBy/同来源固定版本约束，避免重复条目与同名文件名误报冲突。新增两项回归测试覆盖同文件名（同/反根顺序）与不同文件名场景；修复前同文件名场景复现为 BLOCKING“多个资源将写入同一文件：mods/fabric-api.jar”，修复后计划仅保留一个依赖条目。验证 app 243 / shared 84 / desktop 52。
+30. **MCIM 国内镜像独立 provider**：Android、Linux/Windows 资源中心新增可选来源 `mcim`（“MCIM 国内镜像”）；搜索只走 MCIM 的 Modrinth v2 镜像（mod/plugin/modpack/datapack）与 CurseForge v1 镜像（仅 mod，复用 MSLAPI 公共令牌），失败不回退官方搜索；结果 `providerId` 规范化为 `modrinth`/`curseforge`，详情/版本/解析/购物车/安装复用 canonical 链路。`all` 三端仍只聚合 Modrinth+CurseForge（内部已含镜像回退），不额外并入 mcim。修复 Android 镜像 API 双 OkHttp Cache 共用目录（canonical 与 mcim 共享同一镜像 API 实例）。补 shared 7、desktop 4、Android 相关测试；验证 shared 101/101、desktop 56/56、Android 定向 54/54。
+
+31. **项目审计与修复**。Android 增加设置读取重试、按需通知授权、逐地址证书确认和多账号续配选择，协调本机实例操作并保护备份与下载。Windows、Linux 修复更新下载与状态隔离问题。鸿蒙控制台批量刷新，下载落盘后复核。跨仓库测试记录和待验收范围见[审计报告](audit-2026-12.md)。
 
 ## 当前实现依据
 
@@ -41,7 +44,7 @@
 - Rolithax 插件中心移至 WebPanel 一级菜单；插件支持按功能开关扩展 API，实例图标支持 Media Scoped Token，最低 Daemon 版本为 1.7.3。
 - 代码、资源和 Native 库已完成 Rolithax 命名（`RolithaxUi`、`DaemonApi`、`librolithaxvm.so` 等）。保留的 `mslx`/`MSLX` 标识均为外部契约或兼容读取：插件路由、`mslxp1:` 配对前缀、`MSLX://` 协议 URI、Keystore 别名、CI 变量 `MSLX_MAVEN_*`，以及导入时仍接受的旧备份魔数 `MSLX-BACKUP`（新备份使用 `RLTX-BACKUP` 和 `.rlxb`）。
 - 当前本机引擎包含进程内 JVM 和 Shizuku 增强模式，运行时、实例和资源安装均以当前源码为准。
-- Android、Windows 与 Linux 资源中心默认聚合 Modrinth 与 CurseForge 模组并去重，支持 MSLAPI 核心接口；详情页无手动版本选择，安装前由共享 `ResourceResolver` 自动解析与回溯。Modrinth 官方 v3 与 MCIM v2 镜像、CurseForge 公共令牌/MCIM 镜像、MCIM/MSLMC 下载镜像与官方回退均已接入；公开令牌不落盘、不记日志，个人 Key 只发官方 API。远端 CurseForge 安装需要 Rolithax Daemon 插件 v1.4.0+。
+- Android、Windows 与 Linux 资源中心默认聚合 Modrinth 与 CurseForge 模组并去重，支持 MSLAPI 核心接口；另提供独立的“MCIM 国内镜像”来源（只走国内接口搜索，结果归源到 canonical 提供者）。详情页无手动版本选择，安装前由共享 `ResourceResolver` 自动解析与回溯。Modrinth 官方 v3 与 MCIM v2 镜像、CurseForge 公共令牌/MCIM 镜像、MCIM/MSLMC 下载镜像与官方回退均已接入；公开令牌不落盘、不记日志，个人 Key 只发官方 API。远端 CurseForge 安装需要 Rolithax Daemon 插件 v1.4.0+。
 - Android 与 Windows 的连接选择器并列提供 MSLX Daemon、MCSL Future、MCSManager 10 和 Pterodactyl。三种第三方面板共用协议适配，支持实例列表、电源和原始控制台。 [设置与验证范围](remote-panels.md)
 - Windows 工作区使用 WinUI 3 的 Fluent 控件、系统主题和 DPI 缩放。控制台、文件、设置和插件从同一个实例工作区进入，远端操作保留节点和实例身份。
 - Android 与 WinUI 3 提供独立的 Schema 插件中心。SDK 3 增加本地缓存的媒体、原生组合控件、版本预检、MCDR 文件动作和 Worker 预设任务。插件按实例绑定和授权，已有 SDK 1、2 包仍可导入。 [格式与授权](rolithax-schema.md)

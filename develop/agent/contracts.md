@@ -42,7 +42,7 @@ MCSL Future 使用 `/api/v2` WebSocket JSON-RPC。MCSManager 10 使用 Web 面�
 
 `ApiClient.normalizeDaemonUrl` 的默认行为是：去除首尾空白和多余斜杠；缺少协议时补 HTTPS；未明确允许明文时把 `http://` 升级为 `https://`。只有用户在连接页明确启用并确认风险后，才允许可信内网使用 HTTP。
 
-Daemon 可能使用自签证书。客户端对用户自己配置的 Daemon REST、SignalR 和 WebSocket 使用统一的自签证书连接配置；MSLAPI、GitHub 等公共服务继续使用系统证书链。Retrofit 的 `baseUrl` 必须保留结尾斜杠。
+Android 的 Daemon REST、SignalR 和 WebSocket 使用同一组按连接保存的证书指纹。`DaemonTls` 默认使用系统信任链，用户可核对并确认指定 HTTPS 主机和端口的证书，见[证书与配对规则](security.md)。MSLAPI、GitHub 等公共服务继续使用系统证书链。Retrofit 的 `baseUrl` 必须保留结尾斜杠。
 
 ## SignalR Hub
 
@@ -92,12 +92,14 @@ CNB 与 GitHub 各自构建同一个 tag，同名 APK 的字节与 SHA-256 不�
 
 ### 更新下载域名信任
 
-更新 APK 的下载域名由 `isTrustedUpdateHost`（`ui/update/UpdateViewModel.kt`）白名单控制，防止任意主机被拉起安装：候选域名在下载前和每次重定向后都要校验，任一环节不受信即失败关闭。
+更新 APK 的下载域名由 `isTrustedUpdateHost`（`ui/update/ApkDownloader.kt`）白名单控制，防止任意主机被拉起安装：候选域名在下载前和每次重定向后都要校验，任一环节不受信即失败关闭。
 
 - GitHub 系：`github.com`、`www.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`。
 - CNB 系：`cnb.cool` 精确匹配加 `.cnb.cool` 子域后缀匹配（Release 链接会 302 到 `asset.cnb.cool`）。
 - 主机名先 trim、转小写再匹配；只接受精确域名或子域后缀，`evilcnb.cool` 这类相似域名必须拒绝。
 - 新增下载源时必须同步扩充白名单并补充单测；域名规则变化属于发布契约变化，需在 Release notes 说明。
+
+Android、Windows 和 Linux 更新包均不得超过 320 MiB。每次跳转前校验 HTTPS、端口和目标主机，写完后校验摘要。Android 只清理两天前由更新器生成的 APK 和临时文件。Windows 优先采用可用的 GitHub 元数据，主源缺少安装包时只采用同标签且已知摘要一致的 CNB 资产，主源超时或不可用时可直接使用 CNB。
 
 ## Rolithax Daemon 插件
 
@@ -113,7 +115,7 @@ CNB 与 GitHub 各自构建同一个 tag，同名 APK 的字节与 SHA-256 不�
 
 - `/features` 供已认证用户查询配对、实例图标、资源安装和宿主机任务的 API 开关。管理员通过 `/features/{feature}` 修改状态。
 - `/pair/codes`：生成一次性配对码
-- `/pair/redeem` 兑换一次性配对载荷。Android 扫描二维码或粘贴 `mslxp1:` 原文，Windows 支持粘贴原文。新扩展返回 `pluginVersion`、`protocolVersion`。
+- `/pair/redeem` 兑换一次性配对载荷。Android 扫描二维码或粘贴 `mslxp1:` 原文，Windows 支持粘贴原文。新扩展返回 `pluginVersion`、`protocolVersion`。Android 新增配对不提交旧凭据。续配仅在用户选中同址记录后传递 `previousApiKey` 和配对标识，并沿用选中的连接 ID。
 - `/icon/server/{id}`：实例图标
 - `/resources/install`：在 Daemon 所在机器创建资源安装任务
 - `/resources/install/{id}`：查询安装任务

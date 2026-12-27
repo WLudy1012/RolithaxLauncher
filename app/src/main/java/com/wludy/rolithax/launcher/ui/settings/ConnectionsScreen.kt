@@ -68,6 +68,7 @@ fun ConnectionsScreen(
     val statuses by viewModel.daemonStatuses.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshingConnections.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    var confirmClear by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<DaemonConfig?>(null) }
 
     LifecycleResumeEffect(Unit) {
@@ -85,7 +86,7 @@ fun ConnectionsScreen(
                 IconButton(onClick = viewModel::refreshConnections, enabled = !refreshing) {
                     Icon(Icons.Filled.Refresh, "检测连接")
                 }
-                IconButton(onClick = onAddDaemon) { Icon(Icons.Filled.Add, "添加连接") }
+                IconButton(onClick = onAddDaemon, enabled = !settings.daemonDecodeFailed) { Icon(Icons.Filled.Add, "添加连接") }
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -131,10 +132,16 @@ fun ConnectionsScreen(
                 }
                 if (settings.daemonDecodeFailed) {
                     item("config-error") {
-                        WorkspaceError("连接配置无法读取", "请重新添加 Daemon。")
+                        WorkspaceError("暂时无法读取连接", "原有连接仍保存在设备上。请先解锁设备并重试。")
+                        Row {
+                            TextButton(onClick = viewModel::refreshConnections, enabled = !refreshing) { Text("重新读取") }
+                            TextButton(onClick = { confirmClear = true }, enabled = !refreshing) {
+                                Text("清除失效配置", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
-                if (settings.daemons.isEmpty() && !refreshing) {
+                if (!settings.daemonDecodeFailed && settings.daemons.isEmpty() && !refreshing) {
                     item("empty") {
                         RolithaxEmptyState(
                             icon = Icons.Filled.Share,
@@ -160,6 +167,21 @@ fun ConnectionsScreen(
                 }
             }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清除失效连接配置？") },
+            text = { Text("如果仍无法读取，将永久删除这台设备上保存的全部 MSLX 连接，需要重新配对。远端实例和其他面板不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    viewModel.clearUnreadableDaemons()
+                }) { Text("清除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+        )
     }
 
     removing?.let { target ->

@@ -88,6 +88,86 @@ class UnifiedResourceProviderTest {
         assertEquals(listOf("Fabric Mod"), page.projects.map { it.name })
     }
 
+    @Test
+    fun allSourcesAggregateOnlyCanonicalProvidersAndExcludeMcim(): Unit = runBlocking {
+        val modrinth = FakeProvider(
+            "modrinth",
+            listOf(project("AANobbMI", "Sodium", "sodium", "modrinth")),
+        )
+        val curseforge = FakeProvider(
+            "curseforge",
+            listOf(project("238222", "JEI", "jei", "curseforge")),
+        )
+        val mcim = FakeProvider(
+            "mcim",
+            listOf(
+                project("AANobbMI", "Sodium", "sodium", "modrinth"),
+                project("M1", "Mirror Extra", "mirror-extra", "modrinth"),
+            ),
+        )
+        val provider = UnifiedResourceProvider(listOf(modrinth, curseforge, mcim))
+        val page = provider.search(
+            ResourceFilter("mod", gameVersion = "1.21.1", loader = "fabric", serverOnly = true, providerId = ALL_PROVIDERS_ID),
+            20,
+            0,
+            null,
+        )
+        assertEquals(listOf("Sodium", "JEI"), page.projects.map { it.name })
+        assertEquals(listOf("modrinth", "curseforge"), page.projects.map { it.providerId })
+        assertEquals(2, page.totalHits)
+        assertEquals(0, mcim.calls)
+        assertEquals(1, modrinth.calls)
+        assertEquals(1, curseforge.calls)
+        assertEquals("modrinth", modrinth.lastFilter?.providerId)
+        assertEquals("curseforge", curseforge.lastFilter?.providerId)
+        assertEquals(true, modrinth.lastFilter?.serverOnly)
+        assertEquals(false, curseforge.lastFilter?.serverOnly)
+    }
+
+    @Test
+    fun pluginSearchQueriesOnlyModrinthAndExcludesCurseforgeAndMcim(): Unit = runBlocking {
+        val modrinth = FakeProvider(
+            "modrinth",
+            listOf(project("P1", "EssentialsX", "essentialsx", "modrinth", type = "plugin")),
+        )
+        val curseforge = FakeProvider("curseforge", emptyList())
+        val mcim = FakeProvider("mcim", emptyList())
+        val provider = UnifiedResourceProvider(listOf(modrinth, curseforge, mcim))
+        val page = provider.search(
+            ResourceFilter("plugin", gameVersion = "1.21.1", loader = "paper", providerId = ALL_PROVIDERS_ID),
+            20,
+            0,
+            null,
+        )
+        assertEquals(listOf("EssentialsX"), page.projects.map { it.name })
+        assertEquals(1, modrinth.calls)
+        assertEquals(0, curseforge.calls)
+        assertEquals(0, mcim.calls)
+    }
+
+    @Test
+    fun mcimNeverParticipatesInAllAggregationEvenIfPassedIn(): Unit = runBlocking {
+        val brokenModrinth = FakeProvider("modrinth", emptyList()).apply { failure = IllegalStateException("modrinth down") }
+        val brokenCf = FakeProvider("curseforge", emptyList()).apply { failure = IllegalStateException("cf down") }
+        val mcim = FakeProvider("mcim", listOf(project("M1", "Mirror Mod", "mirror-mod", "modrinth")))
+        val error = runCatching {
+            UnifiedResourceProvider(listOf(brokenModrinth, brokenCf, mcim))
+                .search(ResourceFilter("mod", providerId = ALL_PROVIDERS_ID), 20, 0, null)
+        }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertTrue(error?.message.orEmpty().contains("所有资源来源均不可用"))
+        assertTrue(error?.message.orEmpty().contains("modrinth down"))
+        assertTrue(error?.message.orEmpty().contains("cf down"))
+        assertEquals(0, mcim.calls)
+
+        // 只传 MCIM 时也不进入 “all”：不请求 MCIM、返回空页；用户需要 MCIM 时必须显式选择 mcim chip。
+        val onlyMcim = FakeProvider("mcim", listOf(project("M2", "Mirror Only", "mirror-only", "modrinth")))
+        val page = UnifiedResourceProvider(listOf(onlyMcim))
+            .search(ResourceFilter("mod", providerId = ALL_PROVIDERS_ID), 20, 0, null)
+        assertTrue(page.projects.isEmpty())
+        assertEquals(0, onlyMcim.calls)
+    }
+
     private fun project(
         id: String,
         name: String,
@@ -119,10 +199,12 @@ class UnifiedResourceProviderTest {
     ) : ResourceProvider {
         var calls = 0
         var lastLimit = -1
+        var lastFilter: ResourceFilter? = null
         var failure: Throwable? = null
         override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage {
             calls++
             lastLimit = limit
+            lastFilter = filter
             failure?.let { throw it }
             return ResourceSearchPage(items, items.size, items.size, null)
         }

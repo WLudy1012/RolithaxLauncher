@@ -69,17 +69,18 @@ internal fun blockedResolution(issues: List<ResourceIssue>): ResourceResolution 
 internal fun normalizeResourceProvider(providerId: String?): String = when (providerId?.trim()?.lowercase()) {
     ResourceCenterV2Client.PROVIDER_MODRINTH -> ResourceCenterV2Client.PROVIDER_MODRINTH
     ResourceCenterV2Client.PROVIDER_CURSEFORGE -> ResourceCenterV2Client.PROVIDER_CURSEFORGE
+    ResourceCenterV2Client.PROVIDER_MCIM -> ResourceCenterV2Client.PROVIDER_MCIM
     else -> ResourceCenterV2Client.PROVIDER_ALL
 }
 
-/** 具体资源项目的来源，缺失时按 shared 默认归到 Modrinth。 */
+/** 具体资源项目的来源，缺失时按 shared 默认归到 Modrinth；`mcim` 只作搜索来源，结果已规范化为 canonical providerId。 */
 internal fun resourceProjectProvider(project: ResourceProject): String =
     when (project.providerId?.trim()?.lowercase()) {
         ResourceCenterV2Client.PROVIDER_CURSEFORGE -> ResourceCenterV2Client.PROVIDER_CURSEFORGE
         else -> ResourceCenterV2Client.PROVIDER_MODRINTH
     }
 
-/** CurseForge 仅支持模组；其余来源只接受受支持的类型。 */
+/** 仅单独选择 CurseForge 时限制为模组；MCIM 国内镜像允许 mod/plugin/modpack/datapack（CF 镜像子集仍只出 mod）。 */
 internal fun normalizeResourceType(type: String?, providerId: String?): String {
     val normalized = type?.trim()?.lowercase()?.takeIf { it in RESOURCE_TYPES } ?: "mod"
     return if (normalizeResourceProvider(providerId) == ResourceCenterV2Client.PROVIDER_CURSEFORGE) "mod" else normalized
@@ -191,8 +192,24 @@ internal fun resourceTaskStatusLabel(status: String?): String = when (status?.tr
 internal fun resourceProviderLabel(providerId: String?): String = when (providerId?.trim()?.lowercase()) {
     ResourceCenterV2Client.PROVIDER_MODRINTH -> "Modrinth"
     ResourceCenterV2Client.PROVIDER_CURSEFORGE -> "CurseForge"
+    ResourceCenterV2Client.PROVIDER_MCIM -> "MCIM 国内镜像"
     ResourceCenterV2Client.PROVIDER_ALL -> "全部来源"
     else -> "Modrinth"
+}
+
+/** 来源选项说明：明确 MCIM 国内镜像是独立来源；“全部来源”仍只聚合 Modrinth 与 CurseForge。 */
+internal fun resourceProviderDescription(providerId: String?): String = when (normalizeResourceProvider(providerId)) {
+    ResourceCenterV2Client.PROVIDER_MCIM ->
+        "MCIM 国内镜像：搜索只走国内镜像接口（Modrinth v2 镜像支持模组/插件/整合包/数据包；" +
+            "CurseForge v1 镜像仅模组，复用 MSLAPI 公共令牌），不回退官方搜索；" +
+            "结果按 Modrinth / CurseForge 归源，详情、解析与安装复用原链路。"
+    ResourceCenterV2Client.PROVIDER_MODRINTH ->
+        "Modrinth：官方 v3 优先，失败时回退 MCIM v2 镜像。"
+    ResourceCenterV2Client.PROVIDER_CURSEFORGE ->
+        "CurseForge：MCIM 镜像优先，失败时回退官方 API；仅支持模组。"
+    else ->
+        "全部来源：聚合 Modrinth 与 CurseForge 的搜索结果；MCIM 国内镜像是独立来源，" +
+            "需要搜索只走国内镜像接口时请单独选择“MCIM 国内镜像”。"
 }
 
 internal fun resourceTypeLabel(type: String?): String = when (type?.trim()?.lowercase()) {

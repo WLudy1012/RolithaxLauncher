@@ -137,6 +137,7 @@ class InstanceSettingsViewModel(
         val client = UpdateProgressClient(
             baseUrl = repository.baseUrl,
             apiKey = repository.apiKey,
+            trustedCertificates = repository.trustedCertificates,
             instanceId = instanceId,
         ) { message, progress, isError ->
             _state.update {

@@ -9,11 +9,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+
+private const val MAX_CONNECTION_BYTES = 1024 * 1024
 
 internal data class SavedDaemon(val id: String, val name: String, val address: String, val allowHttp: Boolean, val fingerprint: String)
 
@@ -32,27 +34,35 @@ internal class DesktopConnectionStore(
 ) {
 
     fun list(): List<SavedDaemon> {
-        if (!Files.exists(path)) return emptyList()
-        require(Files.size(path) <= 1024 * 1024) { "配置文件过大" }
-        val root = Json.parseToJsonElement(Files.readString(path, StandardCharsets.UTF_8)) as? JsonArray ?: error("配置格式无效")
+        val data = try {
+            Files.newInputStream(path).use { it.readNBytes(MAX_CONNECTION_BYTES + 1) }
+        } catch (_: NoSuchFileException) {
+            return emptyList()
+        }
+        require(data.size <= MAX_CONNECTION_BYTES) { "配置文件过大" }
+        val root = Json.parseToJsonElement(data.decodeToString(throwOnInvalidSequence = true)) as? JsonArray
+            ?: error("配置格式无效")
+        val ids = mutableSetOf<UUID>()
         return root.map { item ->
             val value = item as? JsonObject ?: error("配置格式无效")
             fun field(name: String): String = value[name]?.jsonPrimitive?.contentOrNull ?: error("配置缺少字段")
             val id = field("id")
-            require(runCatching { UUID.fromString(id) }.isSuccess)
+            require(ids.add(UUID.fromString(id))) { "连接标识重复" }
             SavedDaemon(id, field("name"), field("address"), value["allowHttp"]?.jsonPrimitive?.booleanOrNull ?: false, field("fingerprint"))
         }
     }
 
+    @Synchronized
     fun add(name: String, address: String, allowHttp: Boolean, fingerprint: String, key: String): SavedDaemon {
         val entries = list()
         val saved = SavedDaemon(UUID.randomUUID().toString(), name, address, allowHttp, fingerprint)
+        val data = encode(entries + saved)
         try { secrets.put(saved.id, key) } catch (error: Exception) {
             try { secrets.delete(saved.id) } catch (_: Exception) { throw OrphanedCredentialException(saved.id) }
             throw error
         }
         try {
-            write(entries + saved)
+            write(data)
         } catch (error: Exception) {
             try { secrets.delete(saved.id) } catch (_: Exception) { throw OrphanedCredentialException(saved.id) }
             throw error
@@ -67,8 +77,11 @@ internal class DesktopConnectionStore(
         secrets.delete(id)
     }
 
+    @Synchronized
     fun remove(id: String) {
         val entries = list()
+        if (entries.none { it.id == id }) return
+        val data = encode(entries.filterNot { it.id == id })
         var key: String? = null
         var keyReadable = false
         try {
@@ -84,7 +97,7 @@ internal class DesktopConnectionStore(
             runCatching { secrets.delete(id) }
         }
         try {
-            write(entries.filterNot { it.id == id })
+            write(data)
         } catch (error: Exception) {
             if (keyReadable && key != null) {
                 try { secrets.put(id, key) } catch (_: Exception) { throw CredentialRestoreException(id) }
@@ -93,15 +106,20 @@ internal class DesktopConnectionStore(
         }
     }
 
-    private fun write(entries: List<SavedDaemon>) {
-        Files.createDirectories(path.parent)
+    private fun encode(entries: List<SavedDaemon>): ByteArray {
         val data = JsonArray(entries.map { entry -> JsonObject(mapOf(
             "id" to JsonPrimitive(entry.id), "name" to JsonPrimitive(entry.name), "address" to JsonPrimitive(entry.address),
             "allowHttp" to JsonPrimitive(entry.allowHttp), "fingerprint" to JsonPrimitive(entry.fingerprint),
-        )) }).toString()
+        )) }).toString().encodeToByteArray()
+        require(data.size <= MAX_CONNECTION_BYTES) { "配置文件过大" }
+        return data
+    }
+
+    private fun write(data: ByteArray) {
+        Files.createDirectories(path.parent)
         val temp = Files.createTempFile(path.parent, ".daemons-", ".tmp")
         try {
-            Files.writeString(temp, data, StandardCharsets.UTF_8)
+            Files.write(temp, data)
             try { Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
             catch (_: java.nio.file.AtomicMoveNotSupportedException) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING) }
         } finally { Files.deleteIfExists(temp) }

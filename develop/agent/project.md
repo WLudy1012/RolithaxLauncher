@@ -20,12 +20,14 @@ Rolithax Launcher 是面向 MSLX Daemon 的多平台客户端。Android 支持�
 | --- | --- |
 | Kotlin | 2.0.21 |
 | Android Gradle Plugin | 8.7.2 |
+| Android Lint | 8.8.2（通过 `android.experimental.lint.version` 单独指定） |
 | Gradle Wrapper | 8.9 |
 | Java source / target | 17 |
 | `compileSdk` / `targetSdk` | 35 |
 | `minSdk` | 24 |
 | Jetpack Compose BOM | 2024.10.00 |
-| Navigation Compose | 2.8.2 |
+| Navigation Compose | 2.9.7 |
+| AndroidX Lifecycle | 2.9.0 |
 | Retrofit / OkHttp | 2.11.0 / 4.12.0 |
 | SignalR Java Client | 8.0.8 |
 | DataStore Preferences | 1.1.1 |
@@ -34,7 +36,7 @@ Rolithax Launcher 是面向 MSLX Daemon 的多平台客户端。Android 支持�
 | Coil Compose | 2.7.0 |
 | Haze | 1.1.1 |
 | Kotlin Coroutines | 1.9.0 |
-| XZ / Commons Compress | 1.10 / 1.27.1 |
+| XZ / Commons Compress | 1.10 / 1.28.0 |
 | Shizuku | 13.1.5 |
 | ZXing Android Embedded | 4.3.0 |
 | NDK | 28.2.13676358 |
@@ -94,6 +96,6 @@ runtimes/android/               Android 按需下载的 JRE 归档与 SHA-256
 ## 功能边界
 
 - 客户端不替代 MSLX Daemon 的权限模型；Daemon 和 Rolithax 插件是远程操作的最终授权边界。
-- 自建 Daemon 的自签证书可由客户端连接层信任，官方 MSLAPI、GitHub 等公共服务仍使用系统信任链。
+- Android 和 Linux 连接自签证书的 Daemon 时需要核对证书指纹。Windows 默认使用系统信任链，可手动选择跳过该连接的证书校验。公共服务仍使用系统信任链。
 - 进程内 JVM 受 Android 进程生命周期限制；需要多实例并行、原地重启或更自由的 Java 版本时使用 Shizuku 增强模式。
 - 真实设备、公共存储权限、Shizuku 授权、远端工作流和外部下载源属于运行环境验收，不能只用本地编译结果替代。

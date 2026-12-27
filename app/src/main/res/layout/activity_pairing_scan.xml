@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:id="@+id/scan_root"
-    android:background="@color/scan_background">
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <com.journeyapps.barcodescanner.DecoratedBarcodeView
         android:id="@+id/zxing_barcode_scanner"
@@ -15,7 +11,7 @@
 
     <View
         android:layout_width="match_parent"
-        android:layout_height="190dp"
+        android:layout_height="160dp"
         android:background="@drawable/scan_top_scrim" />
 
     <LinearLayout
@@ -31,10 +27,10 @@
 
         <ImageButton
             android:id="@+id/scan_close"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="@drawable/scan_icon_button"
-            android:contentDescription="关闭扫码"
+            android:contentDescription="@string/scan_close"
             android:padding="12dp"
             android:src="@drawable/ic_scan_close" />
 
@@ -48,7 +44,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="扫描配对二维码"
+                android:text="@string/scan_title"
                 android:textColor="@color/scan_text_primary"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -57,7 +53,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="连接 MSLX Daemon"
+                android:id="@+id/scan_subtitle"
+                android:text="@string/scan_subtitle"
                 android:textColor="@color/scan_text_secondary"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -79,7 +76,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="将二维码放入取景框内"
+            android:text="@string/scan_hint"
             android:textColor="@color/scan_text_primary"
             android:textSize="18sp"
             android:textStyle="bold" />
@@ -89,7 +86,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center"
-            android:text="保持手机稳定，识别后会自动填充连接信息"
+            android:text="@string/scan_detail"
             android:textColor="@color/scan_text_secondary"
             android:textSize="14sp" />
 
@@ -102,8 +99,8 @@
             android:paddingTop="7dp"
             android:paddingEnd="12dp"
             android:paddingBottom="7dp"
-            android:text="仅支持 Rolithax 配对码"
+            android:text="@string/scan_format"
             android:textColor="@color/scan_primary"
             android:textSize="12sp" />
     </LinearLayout>
-</FrameLayout>
+</merge>

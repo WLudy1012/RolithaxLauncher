@@ -6,11 +6,16 @@ import androidx.lifecycle.viewModelScope
 import com.wludy.rolithax.launcher.RolithaxApplication
 import com.wludy.rolithax.launcher.data.AppLogger
 import com.wludy.rolithax.launcher.data.localengine.InstanceStorage
+import com.wludy.rolithax.launcher.data.localengine.LocalConfigFiles
+import com.wludy.rolithax.launcher.data.localengine.LocalInstanceAccess
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceMeta
 import com.wludy.rolithax.launcher.data.localengine.LocalInstanceStore
 import com.wludy.rolithax.launcher.data.localengine.LocalJreManager
 import com.wludy.rolithax.launcher.data.localengine.LocalStorage
 import com.wludy.rolithax.launcher.data.localengine.ServerFiles
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -99,7 +104,7 @@ class LocalInstanceSettingsViewModel(
 
     fun load() {
         _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val context = getApplication<Application>()
             val meta = LocalInstanceStore.load(context, dirName)
             if (meta == null) {
@@ -117,7 +122,10 @@ class LocalInstanceSettingsViewModel(
                         useSerialGc = it.localUseSerialGc,
                     )
                 }
-            }.getOrDefault(LocalGlobalDefaults())
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                LocalGlobalDefaults()
+            }
             val abi = LocalJreManager.currentAbi()
             val installable = LocalJreManager.installableRuntimes(abi)
             // 实例已保存但当前不可安装的运行时仍列入选项，
@@ -198,16 +206,9 @@ class LocalInstanceSettingsViewModel(
         if (s.saving) return
         _state.update { it.copy(saving = true, error = null) }
         viewModelScope.launch {
-            runCatching {
-                val context = getApplication<Application>()
-                val dir = LocalInstanceStore.dir(context, dirName)
-                if (!dir.isDirectory) error("实例目录不存在")
-                // 跟随全局时把生效中的全局值镜像进 instance.json（[LocalServerManager] 启动仍以全局为准），
-                // 否则文件里会留着创建时的过期数字，用文件管理器看时容易误判
+            withInstanceDirectory { dir ->
                 val toSave = s.effective ?: meta
-                // 写 instance.json（complete 幂等补齐缺失文件、更新元数据时间戳）
                 ServerFiles.complete(dir, toSave).getOrThrow()
-                // 同步 server.properties 的关键可见项
                 ServerFiles.patchServerProperties(dir, toSave).getOrThrow()
             }.onSuccess {
                 AppLogger.i("LocalInstanceSettings", "已保存本机实例设置：$dirName")
@@ -221,29 +222,24 @@ class LocalInstanceSettingsViewModel(
         }
     }
 
-    /** 实例目录（供文件管理入口使用）。 */
-    fun instanceDir(): File = LocalInstanceStore.dir(getApplication(), dirName)
-
-    /** 读取实例目录下的文本文件（不存在返回空串；带路径穿越防护）。 */
-    fun readFile(name: String): String {
-        val dir = instanceDir()
-        val file = File(dir, name)
-        if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return ""
-        return runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
+    suspend fun readFile(name: String): Result<String> = withInstanceDirectory { dir ->
+        LocalConfigFiles.read(LocalConfigFiles.resolve(dir, name))
     }
 
-    /** 写入实例目录下的文本文件（带路径穿越防护）。 */
-    fun writeFile(name: String, content: String): Boolean {
-        val dir = instanceDir()
-        val file = File(dir, name)
-        if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) return false
-        return runCatching {
-            file.parentFile?.mkdirs()
-            file.writeText(content)
-            true
-        }.getOrElse {
-            AppLogger.w("LocalInstanceSettings", "写文件失败：$name", it)
-            false
+    suspend fun writeFile(name: String, original: String, content: String): Result<Unit> = withInstanceDirectory { dir ->
+        LocalConfigFiles.save(LocalConfigFiles.resolve(dir, name), original, content)
+    }
+
+    private suspend fun <T> withInstanceDirectory(block: (File) -> T): Result<T> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(LocalInstanceAccess.write(dirName) {
+                val dir = LocalInstanceStore.resolve(getApplication(), dirName)?.second ?: error("实例目录不存在")
+                block(dir)
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 }

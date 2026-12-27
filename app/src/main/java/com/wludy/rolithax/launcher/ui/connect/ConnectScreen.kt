@@ -1,6 +1,9 @@
 package com.wludy.rolithax.launcher.ui.connect
 
 import android.app.Application
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
+import com.wludy.rolithax.launcher.data.remote.DaemonCertificateReview
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.PersistableBundle
@@ -21,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -128,7 +134,7 @@ fun ConnectScreen(
                     .setCaptureActivity(PairingScanActivity::class.java)
                     .setPrompt("")
                     .setBeepEnabled(false)
-                    .setOrientationLocked(true),
+                    .setOrientationLocked(false),
             )
         },
         onSubmitPairing = viewModel::submitPairingPayload,
@@ -139,10 +145,31 @@ fun ConnectScreen(
         onHttpChange = { checked ->
             if (checked) showHttpWarning = true else viewModel.onAllowHttpChange(false)
         },
+        onForgetCertificates = viewModel::forgetCertificates,
         onConnect = viewModel::connect,
         onCreateCode = viewModel::createPairCode,
     )
 
+    if (state.pairingChoices.isNotEmpty()) {
+        PairingAccountDialog(state.pairingChoices, viewModel::choosePairingConnection, viewModel::cancelPairingChoice)
+    }
+    if (state.newTargets.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelNewTargets,
+            title = { Text("确认向新地址发送凭据") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("以下地址将收到已有的 API Key。请确认它们属于同一台可信的 Daemon。")
+                    state.newTargets.forEach { Text(it, fontFamily = FontFamily.Monospace) }
+                }
+            },
+            confirmButton = { TextButton(onClick = viewModel::confirmNewTargets) { Text("使用原凭据") } },
+            dismissButton = { TextButton(onClick = viewModel::cancelNewTargets) { Text("取消") } },
+        )
+    }
+    state.certificateReview?.let {
+        CertificateConfirmation(it, viewModel::cancelCertificate, viewModel::confirmCertificate)
+    }
     state.pairCode?.let { PairCodeDialog(it, viewModel::dismissPairCode) }
     state.pluginNotice?.let { message ->
         AlertDialog(onDismissRequest = viewModel::finishConnection,
@@ -191,12 +218,12 @@ private fun ConnectContent(
     onEndpointsChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
     onHttpChange: (Boolean) -> Unit,
+    onForgetCertificates: () -> Unit,
     onConnect: () -> Unit,
     onCreateCode: () -> Unit,
 ) {
     var manual by rememberSaveable(isEditing, startsManual) { mutableStateOf(isEditing || startsManual) }
-    val busy = state.initializing || (isEditing && state.editingId == null) ||
-        state.loading || state.pairing || state.confirmHttpPairing || state.generating
+    val busy = state.busy || (isEditing && state.editingId == null)
     val focus = LocalFocusManager.current
     val connect = { focus.clearFocus(); onConnect() }
 
@@ -270,6 +297,7 @@ private fun ConnectContent(
                         onEndpointsChange = onEndpointsChange,
                         onApiKeyChange = onApiKeyChange,
                         onHttpChange = onHttpChange,
+                        onForgetCertificates = onForgetCertificates,
                         onConnect = connect,
                         onCreateCode = onCreateCode,
                     )
@@ -403,12 +431,13 @@ private fun ManualConnectionForm(
     onEndpointsChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
     onHttpChange: (Boolean) -> Unit,
+    onForgetCertificates: () -> Unit,
     onConnect: () -> Unit,
     onCreateCode: () -> Unit,
 ) {
     var showKey by remember { mutableStateOf(false) }
     var advancedOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val advanced = advancedOverride ?: (state.endpointsText.isNotBlank() || state.allowHttp)
+    val advanced = advancedOverride ?: (state.endpointsText.isNotBlank() || state.allowHttp || state.trustedCertificates.isNotEmpty())
     val canConnect = !busy && state.baseUrl.isNotBlank() && state.apiKey.isNotBlank()
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -484,6 +513,13 @@ private fun ManualConnectionForm(
                 Checkbox(checked = state.allowHttp, onCheckedChange = null, enabled = !busy)
                 Text("允许 HTTP 明文连接", style = MaterialTheme.typography.bodyMedium)
             }
+            if (state.trustedCertificates.isNotEmpty()) {
+                Text("已核对的服务器证书", style = MaterialTheme.typography.labelLarge)
+                state.trustedCertificates.forEach { (origin, fingerprint) ->
+                    Text("$origin · ${fingerprint.take(12)}…", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = onForgetCertificates, enabled = !busy) { Text("移除信任并在保存时重新验证") }
+            }
         }
         Button(onClick = onConnect, enabled = canConnect, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             when {
@@ -537,6 +573,87 @@ private fun ConnectError(message: String) {
 }
 
 @Composable
+private fun PairingAccountDialog(
+    choices: List<PairingChoice>,
+    onConfirm: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selected by remember(choices) { mutableStateOf<String?>(null) }
+    val previous = choices.firstOrNull { it.id == selected }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("此地址已有连接") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(choices.first().endpoint, style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.selectableGroup()) {
+                    (listOf<PairingChoice?>(null) + choices).forEach { choice ->
+                        val checked = selected == choice?.id
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                                selected = checked, role = Role.RadioButton, onClick = { selected = choice?.id },
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = checked, onClick = null)
+                            Text(if (choice == null) "新增连接" else "续配 ${choice.name} · ${choice.id.takeLast(6)}")
+                        }
+                    }
+                }
+                Text(
+                    when {
+                        previous == null -> "保留原来的连接，不向服务器发送旧凭据。"
+                        previous.legacy -> "续配旧记录需要向此地址发送旧凭据和 Android 设备标识。服务器可能撤销旧凭据。"
+                        else -> "向此地址发送所选连接的旧凭据和配对标识。续配成功后，服务器可能撤销旧凭据。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(selected) }) { Text(if (previous == null) "新增" else "确认续配") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun CertificateConfirmation(
+    review: DaemonCertificateReview,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    var checked by remember(review) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (review.changed) "服务器证书已更换" else "核对服务器证书") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(review.origin, style = MaterialTheme.typography.titleSmall)
+                Text("系统无法验证这张证书。请通过服务器管理员或可信设备核对 SHA-256 指纹。无法核对时请取消。")
+                SelectionContainer {
+                    Text(
+                        review.fingerprint.uppercase().chunked(16).joinToString("\n") { it.chunked(4).joinToString(" ") },
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(checked, role = Role.Checkbox) { checked = it },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(checked, onCheckedChange = null)
+                    Text("我已核对全部指纹，确认一致")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = checked) { Text("信任并继续") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
+    )
+}
+
+@Composable
 private fun HttpConfirmation(pairing: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
     var countdown by remember(pairing) { mutableIntStateOf(5) }
     LaunchedEffect(pairing) {
@@ -551,8 +668,7 @@ private fun HttpConfirmation(pairing: Boolean, onCancel: () -> Unit, onConfirm: 
         title = { Text(if (pairing) "确认通过 HTTP 配对" else "确认允许 HTTP 连接") },
         text = {
             Text(
-                "HTTP 会明文发送配对凭据、API Key 和管理命令，网络中的其他设备可能读取或篡改这些内容。仅在可信内网继续。\n\n" +
-                    "客户端兼容 MSLX 自签证书，连接 Daemon 时未验证服务端证书。请确认目标地址来自你信任的设备。",
+                "HTTP 会明文发送配对凭据、API Key 和管理命令，网络中的其他设备可能读取或篡改这些内容。仅在可信内网继续。",
             )
         },
         confirmButton = {

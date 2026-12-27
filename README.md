@@ -64,7 +64,7 @@ Windows 工作区参考 MSLX 的管理页面层级，用 WinUI 3 独立实现。
 
 **创建与资源中心**
 - 创建向导覆盖基本信息、服务端核心、Java 环境、资源配置与确认，支持在线核心库、远程下载、本地上传和整合包。
-- 资源中心整合 Modrinth（模组、插件、整合包、数据包）与 CurseForge（模组），支持 Android（本机/远端）、Windows 与 Linux 远端实例（远端 CurseForge 需 Rolithax Daemon 插件 v1.4.0+），默认“全部来源”并行检索并按 slug 去重。Modrinth API 官方优先、失败回退 MCIM 镜像；CurseForge 由 MSLAPI 公共令牌经 MCIM 镜像优先并回退官方；下载统一优先 MCIM/MSLMC 镜像再回退原始 CDN，逐候选校验主机、摘要与长度。
+- 资源中心整合 Modrinth（模组、插件、整合包、数据包）与 CurseForge（模组），支持 Android（本机/远端）、Windows 与 Linux 远端实例（远端 CurseForge 需 Rolithax Daemon 插件 v1.4.0+），默认“全部来源”并行检索并按 slug 去重；另有独立来源「MCIM 国内镜像」，搜索只走 MCIM 接口（Modrinth v2 镜像支持模组/插件/整合包/数据包，CurseForge v1 镜像仅模组），结果归源到 Modrinth/CurseForge 并复用同一详情、解析与安装链路。Modrinth API 官方优先、失败回退 MCIM 镜像；CurseForge 由 MSLAPI 公共令牌经 MCIM 镜像优先并回退官方；下载统一优先 MCIM/MSLMC 镜像再回退原始 CDN，逐候选校验主机、摘要与长度。
 - 点击资源进入详情页查看介绍；无需手动选版本。Android、Windows 与 Linux 共用同一套自动解析规则：统一安装时自动解析兼容版本、递归补齐必需依赖、检测不兼容与文件名冲突并回溯决策，无法解决时停止并说明原因。 [资源中心说明](develop/agent/resource-center.md)
 
 **本机开服**
@@ -112,12 +112,14 @@ Java 运行时可在设置里安装多个并按实例选择，启动前会做版
 | 1.20.5+ | Java 21 |
 | 26.x+ | Java 25 |
 
-Android 运行时来自本仓库的 [`runtimes/android`](runtimes/android)。应用优先使用 CNB 镜像，失败后改用 GitHub 源码下载，安装前校验 SHA-256。运行中由前台服务与常驻通知保活，通知栏可直接停止。
+Android 运行时来自本仓库的 [`runtimes/android`](runtimes/android)。应用优先使用 CNB 镜像，失败后改用 GitHub 源码下载，安装前校验 SHA-256。开启通知后，可从常驻通知停止本机服务端。通知授权入口位于「概览 → 开服动态」。
 
 ## 安全
 
 - 默认强制 HTTPS：未带协议的地址自动补 `https://`，明文 `http://` 默认升级为 HTTPS；只有在连接页明确允许并确认风险后才保留明文，且仅限可信内网。
-- 自签证书只对你自己配置的 Daemon 生效；MSLAPI、GitHub 等公共服务仍使用系统信任链。
+- Android 连接自签证书的 Daemon 时，请先向管理员核对 SHA-256 指纹。旧连接升级后首次验证失败，或服务端更换证书时，请编辑连接重新核对。MSLAPI、GitHub 等公共服务仍使用系统信任链。
+- Android 和 Windows 更改已保存连接的目标地址时，会先确认是否向新地址发送原凭据。切换同一主机上的不同代理路径也会检查。
+- 首次设置读取失败时，可以保留原文件并重试。Android 的连接内容暂时无法解密时，请先在连接页重试，避免误清空。
 - API Key 使用 Android Keystore AES-GCM 加密存储，不随系统备份；应用内导出/导入使用独立的口令加密归档，不导出 Keystore 密钥。
 - 下载一律流式处理并校验摘要，解压限制路径、单文件大小、总大小与条目数；运行中的实例禁止删除或迁移。
 - 日志只记录脱敏后的信息，不含地址、路径、Token 与 API Key。
