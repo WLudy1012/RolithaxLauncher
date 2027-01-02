@@ -61,7 +61,7 @@ class ResourceCenterV2TranslatorTest {
     }
 
     @Test
-    fun clientAppliesDefaultTranslationToCurseForgeSearchAndIgnoresBlankTranslations() = runTest {
+    fun clientAppliesDefaultTranslationToCurseForgeSearchAndIgnoresBlankTranslations() = runResourceHttpTest {
         val http = HttpClient(MockEngine { request ->
             when {
                 request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"bW9jay1jZi10b2tlbi14eXo="}""")
@@ -91,7 +91,7 @@ class ResourceCenterV2TranslatorTest {
     }
 
     @Test
-    fun translationFailuresKeepOriginalSummariesInSearch() = runTest {
+    fun translationFailuresKeepOriginalSummariesInSearch() = runResourceHttpTest {
         var translateCalls = 0
         val http = HttpClient(MockEngine { request ->
             when {
@@ -140,7 +140,7 @@ class ResourceCenterV2TranslatorTest {
     }
 
     @Test
-    fun translatorTimeoutAndMalformedResponsesReturnEmptyMaps() = runTest {
+    fun translatorTimeoutAndMalformedResponsesReturnEmptyMaps() = runResourceHttpTest {
         val malformed = HttpClient(MockEngine { respond("not-json") })
         try {
             val translator = McimResourceSummaryTranslator(malformed)

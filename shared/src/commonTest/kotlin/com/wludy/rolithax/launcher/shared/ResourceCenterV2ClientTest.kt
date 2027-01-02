@@ -1,17 +1,23 @@
 package com.wludy.rolithax.launcher.shared
 
+import com.wludy.rolithax.launcher.data.resources.ResourceBatch
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceDependency
+import com.wludy.rolithax.launcher.data.resources.ResourceIndex
 import com.wludy.rolithax.launcher.data.resources.ResourceIssue
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.data.resources.ResourceVersion
+import com.wludy.rolithax.launcher.data.resources.mergeResourcePages
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -24,9 +30,82 @@ private const val FAKE_CF_TOKEN_BASE64 = "bW9jay1jZi10b2tlbi14eXo="
 private const val ROTATED_CF_TOKEN = "rotated-cf-token-2"
 private const val ROTATED_CF_TOKEN_BASE64 = "cm90YXRlZC1jZi10b2tlbi0y"
 
+// Ktor 的模拟请求使用真实线程，不能让测试时钟先跳到来源超时。
+internal fun runResourceHttpTest(block: suspend () -> Unit) = runTest {
+    withContext(Dispatchers.Default) { block() }
+}
+
 class ResourceCenterV2ClientTest {
     @Test
-    fun curseForgeSearchUsesPublicTokenThroughMirrorAndMapsProjectFields() = runTest {
+    fun timedOutSourceKeepsItsOffsetWithoutDiscardingHealthyResults() = runTest {
+        val project = ResourceProject(
+            "id", "Example", "", "", null, 0, "", "mod", emptyList(), emptyList(), true, providerId = "modrinth",
+        )
+        val page = mergeResourcePages(
+            listOf("modrinth", "curseforge"),
+            mapOf("modrinth" to 30, "curseforge" to 15),
+            { _, _, cause -> cause },
+        ) { source, _ ->
+            if (source == "curseforge") awaitCancellation()
+            ResourceBatch(listOf(project), 30, 80)
+        }
+        assertEquals(listOf(project), page.projects)
+        assertEquals(mapOf("modrinth" to 60, "curseforge" to 15), page.nextOffsets)
+        assertEquals(listOf("curseforge"), page.unavailable)
+    }
+
+    @Test
+    fun allAndMcimAdvanceIndependentRawOffsetsAcrossFilteredAndOverlappingPages() = runResourceHttpTest {
+        for (provider in listOf("all", "mcim")) {
+            val mr = mutableListOf<Int>()
+            val cf = mutableListOf<Int>()
+            val http = HttpClient(MockEngine { request ->
+                when {
+                    request.url.host == "api.mslmc.cn" -> respond("""{"code":200,"data":"$FAKE_CF_TOKEN_BASE64"}""")
+                    request.url.encodedPath.endsWith("/mods/search") -> {
+                        val index = request.url.parameters["index"]!!.toInt()
+                        cf += index
+                        if (index == 0) respond(curseForgeAggregateHits().replace("\"totalCount\":2", "\"totalCount\":3"))
+                        else respond("""{"data":[{"id":33,"name":"Third","slug":"third","classId":6}],"pagination":{"totalCount":3}}""")
+                    }
+                    request.url.encodedPath.endsWith("/search") -> {
+                        val offset = request.url.parameters["offset"]!!.toInt()
+                        mr += offset
+                        val hits = (offset until minOf(offset + 30, 63)).joinToString(",") {
+                            val loader = if (it in 22..59) "forge" else "fabric"
+                            val slug = if (it == 60) "jei" else "project-$it"
+                            """{"project_id":"p$it","title":"P$it","slug":"$slug","project_type":"mod","loaders":["$loader"]}"""
+                        }
+                        respond("""{"hits":[$hits],"total_hits":63}""")
+                    }
+                    else -> error("unexpected URL")
+                }
+            })
+            val client = ResourceCenterV2Client(http, NoopResourceSummaryTranslator)
+            try {
+                suspend fun page(offsets: Map<String, Int>?) =
+                    client.searchPage("", "mod", loader = "fabric", providerId = provider, offsets = offsets)
+                val first = page(null)
+                assertEquals(24, first.projects.size)
+                assertEquals(mapOf("modrinth" to 30, "curseforge" to 2), first.nextOffsets)
+                val second = page(first.nextOffsets)
+                assertEquals(mapOf("modrinth" to 60), second.nextOffsets)
+                val third = page(second.nextOffsets)
+                val index = ResourceIndex()
+                assertEquals(27, (first.projects + second.projects + third.projects).filter(index::add).size)
+                assertTrue(third.nextOffsets.isEmpty())
+                assertTrue(page(third.nextOffsets).projects.isEmpty())
+                assertEquals(listOf(0, 30, 60), mr)
+                assertEquals(listOf(0, 2), cf)
+            } finally {
+                client.close()
+                http.close()
+            }
+        }
+    }
+
+    @Test
+    fun curseForgeSearchUsesPublicTokenThroughMirrorAndMapsProjectFields() = runResourceHttpTest {
         var tokenCalls = 0
         val searchRequests = mutableListOf<HttpRequestData>()
         val http = HttpClient(MockEngine { request ->
@@ -99,7 +178,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun curseForgeSearchFallsBackToOfficialWithSamePublicToken() = runTest {
+    fun curseForgeSearchFallsBackToOfficialWithSamePublicToken() = runResourceHttpTest {
         var tokenCalls = 0
         val mirrorRequests = mutableListOf<HttpRequestData>()
         val officialRequests = mutableListOf<HttpRequestData>()
@@ -135,7 +214,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun curseForgeTokenFailureIsReadableAndUnauthorizedTokenIsRotated() = runTest {
+    fun curseForgeTokenFailureIsReadableAndUnauthorizedTokenIsRotated() = runResourceHttpTest {
         val failingHttp = HttpClient(MockEngine { request ->
             when {
                 request.url.host == "api.mslmc.cn" -> respond("""{"code":500,"message":"upstream error","data":"$FAKE_CF_TOKEN_BASE64"}""")
@@ -364,7 +443,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun modrinthSearchFallsBackToV2MirrorFiltersLocallyAndDeduplicates() = runTest {
+    fun modrinthSearchFallsBackToV2MirrorFiltersLocallyAndDeduplicates() = runResourceHttpTest {
         val hosts = mutableListOf<String>()
         var mirrorFacets = ""
         val http = HttpClient(MockEngine { request ->
@@ -425,7 +504,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun aggregateSearchInterleavesAndDeduplicatesAcrossProviders() = runTest {
+    fun aggregateSearchInterleavesAndDeduplicatesAcrossProviders() = runResourceHttpTest {
         // `all` 仍只聚合 Modrinth 与 CurseForge 两个 canonical 来源（内部各自已含 MCIM 镜像回退）；
         // MCIM 国内镜像作为独立 `mcim` 来源由下面的 mcim 测试覆盖，`all` 不额外查询镜像。
         var modrinthSearches = 0
@@ -469,7 +548,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun aggregateSearchKeepsWorkingSourceAndFailsWhenAllSourcesFail() = runTest {
+    fun aggregateSearchKeepsWorkingSourceAndFailsWhenAllSourcesFail() = runResourceHttpTest {
         val bothDown = HttpClient(MockEngine { request ->
             when (request.url.host) {
                 "api.modrinth.com" -> respond("", HttpStatusCode.ServiceUnavailable)
@@ -515,7 +594,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun aggregateSearchFailsLoudlyWhenOneSourceFailsAndOtherHasNoHits() = runTest {
+    fun aggregateSearchFailsLoudlyWhenOneSourceFailsAndOtherHasNoHits() = runResourceHttpTest {
         val http = HttpClient(MockEngine { request ->
             when (request.url.host) {
                 "api.modrinth.com" -> respond("""{"hits":[]}""")
@@ -540,7 +619,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun cancellationIsPropagatedInsteadOfBeingWrapped() = runTest {
+    fun cancellationIsPropagatedInsteadOfBeingWrapped() = runResourceHttpTest {
         val http = HttpClient(MockEngine { request ->
             throw CancellationException("cancelled by test: ${request.url}")
         })
@@ -1000,7 +1079,7 @@ class ResourceCenterV2ClientTest {
     // -----------------------------------------------------------------------
 
     @Test
-    fun mcimModSearchUsesBothDomesticMirrorsWithPublicTokenAndCanonicalProviders() = runTest {
+    fun mcimModSearchUsesBothDomesticMirrorsWithPublicTokenAndCanonicalProviders() = runResourceHttpTest {
         var tokenCalls = 0
         val requests = mutableListOf<HttpRequestData>()
         val http = HttpClient(MockEngine { request ->
@@ -1074,7 +1153,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimNonModSearchUsesOnlyModrinthMirrorAndAllowsAllSupportedTypes() = runTest {
+    fun mcimNonModSearchUsesOnlyModrinthMirrorAndAllowsAllSupportedTypes() = runResourceHttpTest {
         val requests = mutableListOf<HttpRequestData>()
         val http = HttpClient(MockEngine { request ->
             requests += request
@@ -1124,7 +1203,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimSearchFailsReadablyWithoutOfficialFallbackOrTokenLeak() = runTest {
+    fun mcimSearchFailsReadablyWithoutOfficialFallbackOrTokenLeak() = runResourceHttpTest {
         val hosts = mutableListOf<String>()
         val http = HttpClient(MockEngine { request ->
             hosts += request.url.host
@@ -1166,7 +1245,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimSearchKeepsWorkingDomesticSourceAndFlagsPartialFailure() = runTest {
+    fun mcimSearchKeepsWorkingDomesticSourceAndFlagsPartialFailure() = runResourceHttpTest {
         var mode = "partial-with-results"
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine { request ->
@@ -1229,7 +1308,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimCurseForgeMirrorRotatesPublicTokenWithoutOfficialFallback() = runTest {
+    fun mcimCurseForgeMirrorRotatesPublicTokenWithoutOfficialFallback() = runResourceHttpTest {
         var tokenCalls = 0
         val cfKeys = mutableListOf<String?>()
         val hosts = mutableListOf<String>()
@@ -1269,7 +1348,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimModrinthSearchProjectReusesCanonicalDetailAndResolve() = runTest {
+    fun mcimModrinthSearchProjectReusesCanonicalDetailAndResolve() = runResourceHttpTest {
         val sha = "e".repeat(128)
         val hosts = mutableListOf<String>()
         val paths = mutableListOf<String>()
@@ -1328,7 +1407,7 @@ class ResourceCenterV2ClientTest {
     }
 
     @Test
-    fun mcimCurseForgeSearchProjectReusesCanonicalMirrorDetailAndResolve() = runTest {
+    fun mcimCurseForgeSearchProjectReusesCanonicalMirrorDetailAndResolve() = runResourceHttpTest {
         val sha1 = "b".repeat(40)
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine { request ->

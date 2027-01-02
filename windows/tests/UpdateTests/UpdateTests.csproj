@@ -8,6 +8,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../DaemonConnection.cs" Link="DaemonConnection.cs" />
+    <Compile Include="../../DaemonSession.cs" Link="DaemonSession.cs" />
+    <Compile Include="../../SchemaLibrary.cs" Link="SchemaLibrary.cs" />
+    <Compile Include="../../SchemaPackage.cs" Link="SchemaPackage.cs" />
+    <Compile Include="../../SchemaRepositoryClient.cs" Link="SchemaRepositoryClient.cs" />
+    <Compile Include="../../ServerCore.cs" Link="ServerCore.cs" />
     <Compile Include="../../WindowsUpdateFeed.cs" Link="WindowsUpdateFeed.cs" />
   </ItemGroup>
 </Project>

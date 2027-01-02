@@ -65,7 +65,8 @@ internal class CurseForgeResourceProvider(
         val projects = translateSummaries(records.mapNotNull(CurseForgeProject::toDomain))
         return ResourceSearchPage(
             projects,
-            (page.pagination?.totalCount ?: offset + records.size).coerceIn(0, MAX_SEARCH_WINDOW),
+            searchTotal(page.pagination?.totalCount, offset, records.size, minOf(limit, MAX_FILES_PAGE))
+                .coerceAtMost(MAX_SEARCH_WINDOW),
             records.size,
             null,
         )

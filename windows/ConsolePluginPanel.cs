@@ -34,11 +34,34 @@ public sealed partial class MainWindow
 
     private sealed class ConsolePluginView(ConsoleRun run)
     {
+        private PanelSession? session;
+        public ScrollViewer Scroll { get; } = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         public StackPanel Body { get; } = new() { Spacing = 24, Padding = new Thickness(0, 8, 0, 16) };
         public List<Action<ConsolePanelSnapshot>> Bindings { get; } = [];
         public long? PackageRevision { get; set; }
         public TextBlock? Status { get; set; }
         public Action? RefreshDock { get; set; }
+
+        public void SaveScroll()
+        {
+            Scroll.LayoutUpdated -= RestoreScroll;
+            if (session is not null && Scroll.IsLoaded) session.ScrollOffset = Scroll.VerticalOffset;
+        }
+
+        public void SwitchPanel()
+        {
+            if (session == run.CurrentPanel) return;
+            SaveScroll();
+            session = run.CurrentPanel;
+            Scroll.LayoutUpdated += RestoreScroll;
+        }
+
+        private void RestoreScroll(object? sender, object args)
+        {
+            Scroll.LayoutUpdated -= RestoreScroll;
+            if (session is not null)
+                Scroll.ChangeView(null, Math.Min(session.ScrollOffset, Scroll.ScrollableHeight), null, true);
+        }
 
         public void Refresh()
         {
@@ -63,8 +86,8 @@ public sealed partial class MainWindow
         panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         panel.ColumnDefinitions.Add(new ColumnDefinition());
         if (run.Epoch != 0) panel.Children.Add(SchemaDock(run, view));
-        var scroll = new ScrollViewer { Content = view.Body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var surface = Card(scroll);
+        view.Scroll.Content = view.Body;
+        var surface = Card(view.Scroll);
         Grid.SetColumn(surface, 1);
         panel.Children.Add(surface);
         BuildConsolePluginView(run, view);
@@ -73,6 +96,7 @@ public sealed partial class MainWindow
 
     private void BuildConsolePluginView(ConsoleRun run, ConsolePluginView view)
     {
+        view.SwitchPanel();
         view.RefreshDock?.Invoke();
         view.Body.Children.Clear();
         view.Bindings.Clear();
@@ -92,8 +116,12 @@ public sealed partial class MainWindow
             (true, 0) => "当前插件 · 只读",
             _ => $"当前插件 · 已授权 {run.AllowedPanelGrants.Count} 项操作",
         };
-        view.Body.Children.Add(AdaptivePair(CompactStack(title, Secondary(source)),
-            (FrameworkElement)Actions(Button("插件中心", () => Navigate("schema")), status), 560));
+        var tools = Actions();
+        if (run.PanelInstallation is { } installed)
+            tools.Children.Add(Button("管理授权", () => RunAsync(() => EnableInstalledSchemaAsync(run, installed, edit: true))));
+        tools.Children.Add(Button("插件中心", () => Navigate("schema")));
+        tools.Children.Add(status);
+        view.Body.Children.Add(AdaptivePair(CompactStack(title, Secondary(source)), tools, 650));
         view.Body.Children.Add(SchemaDivider());
         if (run.Panel is not { } snapshot)
         {
@@ -196,6 +224,7 @@ public sealed partial class MainWindow
 
     private UIElement BuildPanelNode(ConsoleRun run, ConsolePluginView view, ConsolePanelNode node, long revision)
     {
+        var drafts = run.PanelDrafts;
         string Display(ConsolePanelSnapshot snapshot) => node.Field is { } field &&
             snapshot.Values.TryGetValue(field, out var text) && text.Length > 0 ? text :
             node.Field is { } emptyField && snapshot.Evidence.ContainsKey(emptyField) ? "无" : "等待日志";
@@ -312,20 +341,20 @@ public sealed partial class MainWindow
                 var input = new TextBox
                 {
                     Header = node.Label,
-                    Text = run.PanelDrafts.GetValueOrDefault(key, ""),
+                    Text = drafts.GetValueOrDefault(key, ""),
                     MaxLength = 128,
                     PlaceholderText = node.Placeholder ?? "",
                 };
                 AutomationProperties.SetName(input, node.Label);
-                input.TextChanged += (_, _) => { run.PanelDrafts[key] = input.Text; view.Refresh(); };
+                input.TextChanged += (_, _) => { drafts[key] = input.Text; view.Refresh(); };
                 return Described(input);
 
             case "toggle" when node.Field is { } toggleKey:
                 var initial = node.Value == "true" ? "true" : "false";
                 var toggle = new ToggleSwitch { Header = node.Label,
-                    IsOn = run.PanelDrafts.GetValueOrDefault(toggleKey, initial) == "true" };
-                run.PanelDrafts[toggleKey] = toggle.IsOn ? "true" : "false";
-                toggle.Toggled += (_, _) => { run.PanelDrafts[toggleKey] = toggle.IsOn ? "true" : "false"; view.Refresh(); };
+                    IsOn = drafts.GetValueOrDefault(toggleKey, initial) == "true" };
+                drafts[toggleKey] = toggle.IsOn ? "true" : "false";
+                toggle.Toggled += (_, _) => { drafts[toggleKey] = toggle.IsOn ? "true" : "false"; view.Refresh(); };
                 return Described(toggle);
 
             case "select" when node.Field is { } choiceKey:
@@ -333,14 +362,14 @@ public sealed partial class MainWindow
                 foreach (var option in node.Children ?? [])
                     if (option.Value is { } choiceValue)
                         select.Items.Add(new ComboBoxItem { Content = option.Label, Tag = choiceValue });
-                var selected = run.PanelDrafts.GetValueOrDefault(choiceKey, node.Value ?? "");
+                var selected = drafts.GetValueOrDefault(choiceKey, node.Value ?? "");
                 select.SelectedItem = select.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == selected);
-                if (select.SelectedItem is null) run.PanelDrafts.Remove(choiceKey);
-                else run.PanelDrafts[choiceKey] = selected;
+                if (select.SelectedItem is null) drafts.Remove(choiceKey);
+                else drafts[choiceKey] = selected;
                 select.SelectionChanged += (_, _) =>
                 {
-                    if (select.SelectedItem is ComboBoxItem { Tag: string selectedValue }) run.PanelDrafts[choiceKey] = selectedValue;
-                    else run.PanelDrafts.Remove(choiceKey);
+                    if (select.SelectedItem is ComboBoxItem { Tag: string selectedValue }) drafts[choiceKey] = selectedValue;
+                    else drafts.Remove(choiceKey);
                     view.Refresh();
                 };
                 return Described(select);
@@ -355,7 +384,7 @@ public sealed partial class MainWindow
                 {
                     var granted = !run.ImportedPanel || run.AllowedPanelGrants.Contains(action);
                     var valid = !run.AllowedPanelCommands.TryGetValue(action, out var template) || CommandParameter.Matches(template)
-                        .All(parameter => run.PanelDrafts.GetValueOrDefault(parameter.Groups[1].Value, "").Trim() is { Length: > 0 and <= 128 } draft &&
+                        .All(parameter => drafts.GetValueOrDefault(parameter.Groups[1].Value, "").Trim() is { Length: > 0 and <= 128 } draft &&
                             !draft.Any(char.IsWhiteSpace));
                     button.IsEnabled = run.Connected && granted && valid && run.SchemaCompatibilityAllowsActions;
                     ToolTipService.SetToolTip(button, !granted ? "此操作尚未授权。" :
@@ -427,26 +456,28 @@ public sealed partial class MainWindow
             view.Refresh();
     }
 
-    private async Task EnableInstalledSchemaAsync(ConsoleRun run, SchemaInstallation installation)
+    private async Task EnableInstalledSchemaAsync(ConsoleRun run, SchemaInstallation installation, bool edit = false)
     {
         if (!IsCurrentConsole(run)) return;
-        var current = schemaLibrary.Binding(run.Node.Connection.Id, run.SchemaBindingKey);
-        // 同一连接/实例已绑定同一插件版本：复用上次保存的授权，不再重复弹出“授权并启用”。
-        // 需要修改授权时先在 Schema 插件栏切回内置面板（会解除旧绑定），再重新选择该插件。
-        if (current is { } saved && saved.Installation.Metadata.Id == installation.Metadata.Id &&
-            saved.Installation.Digest == installation.Digest)
-        {
-            if (run.ImportedPanel && run.SchemaPackage?.Metadata.Id == installation.Metadata.Id) return;
-            await RestoreSchemaBindingAsync(run, interactive: false);
-            return;
-        }
+        if (!edit && run.PanelInstallation?.Digest == installation.Digest) return;
+        var current = schemaLibrary.Binding(run.Node.Connection.Id, run.SchemaBindingKey, installation.Metadata.Id);
+        var previous = current?.Installation.Digest == installation.Digest ? current.Value.Binding.Grants : null;
         var package = await Task.Run(() => schemaLibrary.Load(installation));
         var checks = await CheckSchemaAsync(run, package, offerCommands: true);
         if (!IsCurrentConsole(run) || !await ConfirmSchemaChecksAsync(checks) || !IsCurrentConsole(run)) return;
+        var grants = !edit && previous is not null ? previous : await ChooseSchemaGrantsAsync(package, previous, edit);
+        if (grants is null || !IsCurrentConsole(run)) return;
+        await LoadSchemaAsync(run, installation, package, grants, checks);
+        if (!IsCurrentConsole(run)) return;
+        await Task.Run(() => schemaLibrary.Bind(run.Node.Connection.Id, run.SchemaBindingKey, installation, grants));
+        if (edit || previous is null) Notice(edit ? "已更新此面板的授权。" : "已为此实例启用 Schema 插件。");
+    }
+
+    private async Task<string[]?> ChooseSchemaGrantsAsync(SchemaPackage package, string[]? previous, bool edit)
+    {
         var permissions = new Dictionary<string, CheckBox>();
-        var previousGrants = current?.Installation.Digest == installation.Digest ? current.Value.Binding.Grants : [];
         var content = Stack(Text($"{package.Metadata.Name} · {package.Metadata.Version}", "BodyStrongTextBlockStyle"),
-            Secondary("插件可根据当前实例日志绘制界面。每项操作都需要单独授权。"));
+            Secondary("授权仅用于此实例和当前插件包。切换面板时保留授权，取消全部勾选可设为只读。"));
         foreach (var (action, command) in package.Commands)
             AddGrant(action, command, "服务器控制台命令");
         foreach (var (action, details) in package.Actions)
@@ -457,14 +488,14 @@ public sealed partial class MainWindow
             AddGrant(action, description, "Daemon 操作");
         }
         if (permissions.Count == 0) content.Children.Add(Secondary("此插件无需操作权限。"));
-        if (!await ConfirmAsync("授权并启用", new ScrollViewer { Content = content, MaxHeight = 395 }, "启用") ||
-            !IsCurrentConsole(run)) return;
-        var grants = permissions.Where(permission => permission.Value.IsChecked == true).Select(permission => permission.Key)
-            .Distinct(StringComparer.Ordinal).ToArray();
-        await LoadSchemaAsync(run, package, grants, checks);
-        if (!IsCurrentConsole(run)) return;
-        await Task.Run(() => schemaLibrary.Bind(run.Node.Connection.Id, run.SchemaBindingKey, installation, grants));
-        Notice("已为此实例启用 Schema 插件。");
+        if (edit && permissions.Count > 0)
+            content.Children.Add(Button("全部取消", () =>
+            {
+                foreach (var grant in permissions.Values) grant.IsChecked = false;
+            }));
+        if (!await ConfirmAsync(edit ? "管理授权" : "授权并启用", new ScrollViewer { Content = content, MaxHeight = 395 },
+            edit ? "保存" : "启用")) return null;
+        return permissions.Where(permission => permission.Value.IsChecked == true).Select(permission => permission.Key).ToArray();
 
         void AddGrant(string action, string title, string kind)
         {
@@ -472,7 +503,7 @@ public sealed partial class MainWindow
             if (permissions.ContainsKey(action)) return;
             var grant = new CheckBox
             {
-                IsChecked = previousGrants.Contains(action),
+                IsChecked = previous?.Contains(action) == true,
                 Content = CompactStack(Text(title), Secondary(kind)),
             };
             AutomationProperties.SetName(grant, $"允许 {title}");
@@ -496,10 +527,10 @@ public sealed partial class MainWindow
             if (!IsCurrentConsole(run)) return;
             if (allow)
             {
-                await LoadSchemaAsync(run, package, saved.Binding.Grants, checks);
+                await LoadSchemaAsync(run, saved.Installation, package, saved.Binding.Grants, checks);
                 return;
             }
-            if (run.ImportedPanel) await RestoreConsolePanelAsync(run, clearBinding: false);
+            if (run.ImportedPanel) await RestoreConsolePanelAsync(run, remember: false);
             if (!IsCurrentConsole(run)) return;
             run.SchemaChecks = checks.Select(check => check.Label).ToArray();
             run.SchemaCompatibility = checks.Any(check => check.Status == "incompatible")
@@ -512,13 +543,14 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadSchemaAsync(ConsoleRun run, SchemaPackage package, string[] grants, SchemaCheck[] checks)
+    private async Task LoadSchemaAsync(ConsoleRun run, SchemaInstallation installation, SchemaPackage package, string[] grants, SchemaCheck[] checks)
     {
         if (!IsCurrentConsole(run)) return;
         var snapshot = await CallAsync(run.Node, "consolePanelImport",
             new { id = run.ServerId, streamEpoch = run.Epoch, source = package.Source, allowedCommands = grants });
         if (!IsCurrentConsole(run)) return;
         run.ImportedPanel = true;
+        run.PanelInstallation = installation;
         run.SchemaPackage = package;
         run.SchemaChecks = checks.Select(check => check.Label).ToArray();
         run.SchemaCompatibility = checks.Length == 0 ? "" : checks.Any(check => check.Status == "unknown")
@@ -527,7 +559,6 @@ public sealed partial class MainWindow
         run.AllowedPanelGrants = grants.ToHashSet(StringComparer.Ordinal);
         run.AllowedPanelCommands = package.Commands.Where(command => run.AllowedPanelGrants.Contains(command.Key))
             .ToDictionary(command => command.Key, command => command.Value);
-        run.PanelDrafts.Clear();
         ApplyConsolePanel(run, snapshot, rebuild: true);
         if (checks.Length == 0 || run.Panel is not { } panel) return;
         await SendSchemaResultAsync(run, panel.PackageRevision, "preflight", new
@@ -611,7 +642,7 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private async Task RestoreConsolePanelAsync(ConsoleRun run, bool clearBinding = true)
+    private async Task RestoreConsolePanelAsync(ConsoleRun run, bool remember = true)
     {
         if (!IsCurrentConsole(run))
             return;
@@ -619,18 +650,17 @@ public sealed partial class MainWindow
         if (!IsCurrentConsole(run))
             return;
         run.ImportedPanel = false;
+        run.PanelInstallation = null;
         run.SchemaPackage = null;
         run.SchemaCompatibility = "";
         run.SchemaChecks = [];
         run.SchemaCompatibilityAllowsActions = true;
         run.AllowedPanelGrants.Clear();
         run.AllowedPanelCommands.Clear();
-        run.PanelDrafts.Clear();
         ApplyConsolePanel(run, snapshot, rebuild: true);
-        if (clearBinding)
+        if (remember)
         {
-            await Task.Run(() => schemaLibrary.ClearBinding(run.Node.Connection.Id, run.SchemaBindingKey));
-            Notice("已恢复内置 Schema。");
+            await Task.Run(() => schemaLibrary.SelectBuiltIn(run.Node.Connection.Id, run.SchemaBindingKey));
         }
     }
 

@@ -315,7 +315,7 @@ internal fun DesktopContent(
     onChangePlugin: (String, String) -> Unit,
     onClosePlugins: () -> Unit,
     onOpenResources: (DaemonInstance) -> Unit,
-    onSearchResources: (String, String, String, String, String) -> Unit,
+    onSearchResources: (Boolean) -> Unit,
     onResourceQueryChange: (String) -> Unit,
     onResourceProviderChange: (String) -> Unit,
     onResourceTypeChange: (String) -> Unit,
@@ -921,7 +921,7 @@ private fun ResourceContent(
     onProviderChange: (String) -> Unit,
     onTypeChange: (String) -> Unit,
     onTargetChange: (String, String) -> Unit,
-    onSearch: (String, String, String, String, String) -> Unit,
+    onSearch: (Boolean) -> Unit,
     onOpenResource: (ResourceProject) -> Unit,
     onCloseResource: () -> Unit,
     onAddToCart: (ResourceProject) -> Unit,
@@ -994,15 +994,7 @@ private fun ResourceContent(
                     modifier = Modifier.weight(0.7f),
                 )
                 WindowsButton(
-                    onClick = {
-                        onSearch(
-                            state.resourceQuery,
-                            state.resourceType,
-                            state.resourceTargetVersion,
-                            state.resourceTargetLoader,
-                            state.resourceProviderId,
-                        )
-                    },
+                    onClick = { onSearch(false) },
                     enabled = !state.busy && !state.resourceSearching,
                 ) { Text(if (state.resourceSearching) "搜索中…" else "搜索") }
             }
@@ -1096,7 +1088,8 @@ private fun ResourceContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    } else if (state.resourceHasSearched && state.resourceProjects.isEmpty() && !state.resourceSearching && state.error == null) {
+                    } else if (state.resourceHasSearched && state.resourceProjects.isEmpty() && state.resourceOffsets.isEmpty() &&
+                        !state.resourceSearching && state.error == null) {
                         item(key = "resource-empty") {
                             Text(
                                 "没有找到匹配的资源，请调整关键词、来源、类型或目标版本后重试。",
@@ -1112,6 +1105,13 @@ private fun ResourceContent(
                             enabled = !state.busy && !state.resourceSearching && !state.resourceDetailLoading,
                             onClick = { onOpenResource(project) },
                         )
+                    }
+                    if (state.resourceOffsets.isNotEmpty()) {
+                        item(key = "resource-load-more") {
+                            WindowsButton(onClick = { onSearch(true) }, enabled = !targetLocked && !state.resourceDetailLoading) {
+                                Text(if (state.resourceProjects.isEmpty()) "继续扫描兼容资源" else "加载更多资源")
+                            }
+                        }
                     }
                 }
             }

@@ -33,13 +33,30 @@ public sealed partial class MainWindow
         public ConsolePanelSnapshot? Panel { get; set; }
         public bool ImportedPanel { get; set; }
         public SchemaPackage? SchemaPackage { get; set; }
+        public SchemaInstallation? PanelInstallation { get; set; }
         public string SchemaCompatibility { get; set; } = "";
         public string[] SchemaChecks { get; set; } = [];
         public bool SchemaCompatibilityAllowsActions { get; set; } = true;
         public HashSet<string> AllowedPanelGrants { get; set; } = [];
         public string SchemaBindingKey => ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         public Dictionary<string, string> AllowedPanelCommands { get; set; } = [];
-        public Dictionary<string, string> PanelDrafts { get; } = [];
+        private readonly Dictionary<string, PanelSession> panels = [];
+        public PanelSession CurrentPanel
+        {
+            get
+            {
+                var key = PanelInstallation?.Digest ?? "";
+                if (!panels.TryGetValue(key, out var session)) panels[key] = session = new();
+                return session;
+            }
+        }
+        public Dictionary<string, string> PanelDrafts => CurrentPanel.Drafts;
+    }
+
+    private sealed class PanelSession
+    {
+        public Dictionary<string, string> Drafts { get; } = [];
+        public double ScrollOffset { get; set; }
     }
 
     private ConsoleRun? consoleRun;
@@ -87,6 +104,7 @@ public sealed partial class MainWindow
         consoleStatus = null;
         consoleSend = null;
         consoleEula = null;
+        consolePluginView?.SaveScroll();
         consolePluginView = null;
     }
 
@@ -158,12 +176,12 @@ public sealed partial class MainWindow
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
-        root.Children.Add(AdaptivePair(IconAndDetails(back, title), WorkspaceTabs(node, server), 670));
+        root.Children.Add(AdaptivePair(IconAndDetails(back, title), WorkspaceTabs(node, server), 760));
         if (IsServerSettingsTab(tab))
         {
             var links = Actions();
             foreach (var (key, name) in new[] { ("configuration", "启动配置"), ("files", "文件"),
-                         ("addons", "插件与模组"), ("resources", "资源") })
+                         ("addons", "插件与模组") })
                 links.Children.Add(Button(name, () => RunAsync(() => ChangeTabAsync(node, server, key)), accent: key == tab));
             Grid.SetRow(links, 1);
             root.Children.Add(links);
@@ -184,7 +202,7 @@ public sealed partial class MainWindow
     }
 
     private static bool IsServerSettingsTab(string destination) =>
-        destination is "files" or "configuration" or "addons" or "resources";
+        destination is "files" or "configuration" or "addons";
 
     private CommandBar ServerCommands(Node node, Server server)
     {
@@ -232,7 +250,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(compact, "工作区选项");
         (string Key, string Label)[] destinations = node.Connection.IsThirdParty
             ? [("overview", "概览"), ("console", "命令行")]
-            : [("overview", "概览"), ("console-panel", "Schema"), ("console", "命令行"), ("configuration", "设置")];
+            : [("overview", "概览"), ("console-panel", "Schema"), ("console", "命令行"), ("resources", "资源中心"), ("configuration", "设置")];
         foreach (var (key, label) in destinations)
         {
             var item = new SelectorBarItem { Text = label, Tag = key };
@@ -275,6 +293,23 @@ public sealed partial class MainWindow
                 detail += "进程可能来不及保存数据。";
             if (!await ConfirmAsync(label + "服务器", Secondary(detail), label))
                 return;
+        }
+        if (action == "start" && !node.Connection.IsThirdParty)
+        {
+            SelectNode(node);
+            if (selectedServer?.Id != server.Id) LeaveServer();
+            selectedServer = server;
+            if (page != "instances") Navigate("instances");
+            await ChangeTabAsync(node, server, "console");
+            if (consoleRun is { } starting)
+            {
+                for (var i = 0; i < 20 && !starting.Connected && IsCurrentConsole(starting); i++)
+                {
+                    await PollConsoleAsync();
+                    if (!starting.Connected) await Task.Delay(100);
+                }
+                if (!IsCurrentConsole(starting)) return;
+            }
         }
         var reply = await CallAsync(node, "action", new { id = server.Id, action });
         Notice(reply.StringValue($"{label}指令已发送。"));
@@ -350,21 +385,7 @@ public sealed partial class MainWindow
             Modifiers = VirtualKeyModifiers.Control,
             ScopeOwner = panel,
         });
-        consoleEula = Button("查看 EULA", () => RunAsync(async () =>
-        {
-            if (!await ConfirmAsync("同意 Minecraft EULA",
-                Stack(Secondary("启动服务器前需要接受 Minecraft 最终用户许可协议。"),
-                    new HyperlinkButton { Content = "阅读 Minecraft EULA", NavigateUri = new Uri("https://aka.ms/MinecraftEULA") }),
-                "同意并启动"))
-                return;
-            if (!IsCurrentConsole(run))
-                return;
-            await CallAsync(run.Node, "action", new { id = server.Id, action = "agreeEula?true" });
-            run.EulaAcknowledged = true;
-            if (consoleEula is { } button)
-                button.Visibility = Visibility.Collapsed;
-            Notice("已发送同意和启动指令。");
-        }));
+        consoleEula = Button("查看 EULA", () => RunAsync(() => ReviewEulaAsync(run, server)));
         consoleEula.Visibility = run.EulaRequired && !run.EulaAcknowledged ? Visibility.Visible : Visibility.Collapsed;
         consoleStatus = Secondary(ConsoleConnectionStatus(run));
         var heading = Section("实时输出", consoleStatus);
@@ -548,7 +569,27 @@ public sealed partial class MainWindow
         }
     }
 
+    private async Task ReviewEulaAsync(ConsoleRun run, Server server)
+    {
+        if (!IsCurrentConsole(run) || !run.EulaRequired || run.EulaAcknowledged || server.Id != run.ServerId) return;
+        if (!await ConfirmAsync("同意 Minecraft EULA",
+            Stack(Secondary($"启动 {server.Name} 前需要接受 Minecraft 最终用户许可协议。"),
+                new HyperlinkButton { Content = "阅读 Minecraft EULA", NavigateUri = new Uri("https://aka.ms/MinecraftEULA") }),
+            "同意并启动") || !IsCurrentConsole(run)) return;
+        await CallAsync(run.Node, "action", new { id = server.Id, action = "agreeEula?true" });
+        run.EulaAcknowledged = true;
+        if (!IsCurrentConsole(run)) return;
+        RefreshConsoleStatus(run);
+        await RefreshAsync(run.Node);
+        if (!IsCurrentConsole(run) || selectedServer is not { } current) return;
+        if (current.Status == 0)
+            await ServerActionAsync(run.Node, current, "start");
+        else
+            Notice($"已同意 Minecraft EULA。当前状态为{current.StatusText}。");
+    }
+
     private static string ConsoleConnectionStatus(ConsoleRun run) =>
+        run.EulaRequired && !run.EulaAcknowledged ? "启动已暂停，请查看 Minecraft EULA。" :
         run.ConnectionError.Length > 0 ? run.ConnectionError :
         run.Connected ? "控制台已连接" : "等待控制台连接…";
 

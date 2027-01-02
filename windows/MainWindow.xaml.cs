@@ -511,10 +511,9 @@ public sealed partial class MainWindow : Window
                     server.Powers.Contains(server.Status == 0 ? "start" : "stop"));
                 var openConsole = Button("控制台", () => OpenServer(node, server, "console-panel"));
                 list.Children.Add(node.Connection.IsThirdParty ? ServerRow(server, openConsole, lifecycle) :
-                    ServerRow(server, openConsole, Button("文件", () => OpenServer(node, server, "files")), lifecycle));
+                    ServerRow(server, openConsole, Button("资源中心", () => OpenServer(node, server, "resources")),
+                        Button("文件", () => OpenServer(node, server, "files")), lifecycle));
             }
-            if (sorted.Length == 0)
-                list.Children.Add(Secondary(node.Servers.Length == 0 ? "当前节点还没有服务器。" : "没有符合筛选条件的服务器。"));
         }
         search.TextChanged += (_, _) => { filter = search.Text.Trim(); UpdateList(); };
         status.SelectionChanged += (_, _) => { statusFilter = (string)status.SelectedItem; UpdateList(); };

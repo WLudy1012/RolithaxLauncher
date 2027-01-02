@@ -1,5 +1,8 @@
 package com.wludy.rolithax.launcher.desktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -14,6 +17,7 @@ import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.data.resources.ResourceResolution
 import com.wludy.rolithax.launcher.data.resources.ResourceVersion
 import com.wludy.rolithax.launcher.shared.DaemonInstance
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -65,6 +69,22 @@ class DesktopResourceUiTest {
         resourceTargetVersion = "1.21.1",
         resourceTargetLoader = "fabric",
     )
+
+    @Test
+    fun filteredPageCanContinueUntilAllSourcesAreExhausted() {
+        val actions = mutableListOf<Boolean>()
+        var state by mutableStateOf(
+            resourceState().copy(resourceHasSearched = true, resourceOffsets = mapOf("modrinth" to 30)),
+        )
+        compose.setContent { RolithaxWindowsTheme { DesktopLayoutFixture(state) { actions += it } } }
+        compose.onNodeWithText("没有找到匹配的资源", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("继续扫描兼容资源").performClick()
+        compose.runOnIdle { state = state.copy(resourceProjects = listOf(project("one", "Example"))) }
+        compose.onNodeWithText("加载更多资源").performClick()
+        compose.runOnIdle { state = state.copy(resourceOffsets = emptyMap()) }
+        compose.onNodeWithText("加载更多资源").assertDoesNotExist()
+        assertEquals(listOf(true, true), actions)
+    }
 
     @Test
     fun resourceListShowsSearchCardsAndProviderMeta() {

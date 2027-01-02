@@ -15,6 +15,11 @@ public sealed partial class MainWindow
         if (node.CreationId is not null)
             throw new DaemonException("当前节点有正在跟踪的创建任务。");
         var name = new TextBox { Header = "服务器名称" };
+        var source = Choices(["Paper 稳定版", "自定义下载", "使用远端已有核心"], "Paper 稳定版");
+        source.Header = "核心来源";
+        var version = new TextBox { Header = "Minecraft 版本", PlaceholderText = "例如 1.21.4" };
+        var url = new TextBox { Header = "核心下载地址（HTTPS）" };
+        var hash = new TextBox { Header = "SHA-256" };
         var core = new TextBox { Header = "核心文件名", Text = "server.jar" };
         var min = new TextBox { Header = "最小内存（MB）", Text = "1024" };
         var max = new TextBox { Header = "最大内存（MB）", Text = "4096" };
@@ -54,7 +59,18 @@ public sealed partial class MainWindow
             }
             finally { javaList.IsEnabled = true; }
         };
-        var form = Stack(name, core, min, max, java, javaList, javaPaths, args, path);
+        var paper = Stack(version, Secondary("从 PaperMC 获取稳定版，由 Daemon 下载并校验。请确认远端 Java 版本与核心兼容。"));
+        var custom = Stack(url, hash);
+        void UpdateSource()
+        {
+            paper.Visibility = source.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+            custom.Visibility = source.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            core.Visibility = source.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
+            path.PlaceholderText = source.SelectedIndex == 2 ? "填写已有核心所在的目录" : "留空使用默认目录";
+        }
+        source.SelectionChanged += (_, _) => UpdateSource();
+        UpdateSource();
+        var form = Stack(name, source, paper, core, custom, min, max, java, javaList, javaPaths, args, path);
         var advanced = new ToggleSwitch { Header = "使用高级 JSON" };
         editor.Visibility = Visibility.Collapsed;
         advanced.Toggled += (_, _) =>
@@ -63,7 +79,26 @@ public sealed partial class MainWindow
             editor.Visibility = advanced.IsOn ? Visibility.Visible : Visibility.Collapsed;
         };
         var content = new ScrollViewer { MaxHeight = 450, Content = Stack(Secondary($"创建目标为 {node.Connection.Name}。"), advanced, form, editor) };
-        if (!await ConfirmAsync("新建服务器", content, "创建"))
+        int minM = 0, maxM = 0;
+        string? Validate()
+        {
+            if (advanced.IsOn) return null;
+            if (string.IsNullOrWhiteSpace(name.Text)) return "请填写服务器名称。";
+            if (source.SelectedIndex == 0 && !ServerCore.ValidVersion(version.Text.Trim()))
+                return "请填写 Minecraft 正式版版本号，例如 1.21.4。";
+            if (source.SelectedIndex != 0 && string.IsNullOrWhiteSpace(core.Text)) return "请填写核心文件名。";
+            if (source.SelectedIndex == 1 && !ServerCore.ValidDownloadName(core.Text.Trim()))
+                return "请填写 .jar 文件名，目录请在下方单独指定。";
+            if (source.SelectedIndex == 1 && !ServerCore.ValidSource(url.Text.Trim(), hash.Text.Trim()))
+                return "请提供 HTTPS 下载地址和 64 位十六进制 SHA-256。";
+            if (source.SelectedIndex == 2 && string.IsNullOrWhiteSpace(path.Text))
+                return "请填写远端已有核心所在的目录。";
+            if (!int.TryParse(min.Text, NumberStyles.None, CultureInfo.InvariantCulture, out minM) ||
+                !int.TryParse(max.Text, NumberStyles.None, CultureInfo.InvariantCulture, out maxM) || minM <= 0 || maxM < minM)
+                return "请填写有效的内存范围。";
+            return null;
+        }
+        if (!await ConfirmAsync("新建服务器", content, "创建", validate: Validate))
             return;
 
         object request;
@@ -74,11 +109,20 @@ public sealed partial class MainWindow
         }
         else
         {
-            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(core.Text) ||
-                !int.TryParse(min.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var minM) ||
-                !int.TryParse(max.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var maxM) || minM <= 0 || maxM < minM)
-                throw new DaemonException("请填写名称、核心文件名与有效的内存范围。");
-            request = new { name = name.Text.Trim(), core = core.Text.Trim(), minM, maxM,
+            ServerCore? download = null;
+            if (source.SelectedIndex == 0)
+            {
+                try { download = await ServerCore.PaperAsync(version.Text.Trim()); }
+                catch (InvalidDataException e) { throw new DaemonException(e.Message); }
+                catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
+                {
+                    throw new DaemonException("无法读取 Paper 稳定版，请检查版本号和网络，或选择自定义下载。");
+                }
+            }
+            else if (source.SelectedIndex == 1)
+                download = new ServerCore(core.Text.Trim(), url.Text.Trim(), hash.Text.Trim());
+            request = new { name = name.Text.Trim(), core = download?.FileName ?? core.Text.Trim(), minM, maxM,
+                coreUrl = download?.Url, coreSha256 = download?.Sha256,
                 java = BlankAsNull(java.Text), args = BlankAsNull(args.Text), path = BlankAsNull(path.Text) };
         }
         var result = await CallAsync(node, "createInstance", request);
@@ -121,17 +165,18 @@ public sealed partial class MainWindow
             return;
         var progress = result.Field("progress").NumberValue();
         var message = result.Field("message").StringValue();
-        node.CreationStatus = progress is { } value ? $"{value:0}%  ·  {message}"
+        node.CreationStatus = progress is { } value ? value < 0 ? message : $"{message}  ·  当前步骤 {value:0.#}%"
             : result.Flag("connected") ? "已订阅创建进度。" : "等待创建进度连接…";
         if (active == node && creationText is { } text)
             text.Text = node.CreationStatus;
-        if (progress >= 100 && !busy && active == node && selectedServer is null)
+        if ((progress >= 100 || progress < 0) && !busy && active == node && selectedServer is null)
             await RunAsync(async () =>
             {
                 await FinishCreationAsync(node);
                 await RefreshAsync(node);
                 Render();
-                Notice("创建任务已完成。");
+                if (progress < 0) Notice(message.Length > 0 ? message : "创建服务器失败。", InfoBarSeverity.Error);
+                else Notice("创建任务已完成。");
             });
     }
 

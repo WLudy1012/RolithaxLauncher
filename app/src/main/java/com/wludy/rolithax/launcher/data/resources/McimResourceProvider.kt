@@ -25,12 +25,17 @@ internal class McimResourceProvider(
     /** mod 的聚合复用既有“全部来源”去重/交替排序/失败语义，只是两个底座都换成 MCIM 镜像。 */
     private val modAggregate = curseforge?.let { UnifiedResourceProvider(listOf(modrinth, it)) }
 
-    override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage {
+    override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage =
+        searchPage(filter, limit, offset, etag, null)
+
+    override suspend fun searchPage(
+        filter: ResourceFilter, limit: Int, offset: Int, etag: String?, offsets: Map<String, Int>?,
+    ): ResourceSearchPage {
         if (filter.type !in MCIM_RESOURCE_TYPES) return ResourceSearchPage(emptyList(), 0, 0, null)
         return mcimCall {
             val aggregate = modAggregate
             if (filter.type == "mod" && aggregate != null) {
-                aggregate.search(filter, limit, offset, etag)
+                aggregate.searchPage(filter, limit, offset, etag, offsets)
             } else {
                 modrinth.search(filter.copy(providerId = "modrinth"), limit, offset, etag)
             }

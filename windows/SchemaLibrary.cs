@@ -5,7 +5,11 @@ namespace Rolithax.Windows;
 
 internal sealed record SchemaInstallation(SchemaPluginMetadata Metadata, string Digest, string? Source, string Revision,
     SchemaAsset? CatalogIcon = null);
-internal sealed record SchemaBinding(Guid ConnectionId, string ServerId, string PluginId, string Digest, string[] Grants);
+internal sealed record SchemaBinding(Guid ConnectionId, string ServerId, string PluginId, string Digest, string[] Grants,
+    bool Active = true)
+{
+    public bool Matches(Guid connectionId, string serverId) => ConnectionId == connectionId && ServerId == serverId;
+}
 
 internal sealed class SchemaLibrary
 {
@@ -33,14 +37,17 @@ internal sealed class SchemaLibrary
         lock (sync) return [.. Current().Installations];
     }
 
-    public (SchemaInstallation Installation, SchemaBinding Binding)? Binding(Guid connectionId, string serverId)
+    public (SchemaInstallation Installation, SchemaBinding Binding)? Binding(Guid connectionId, string serverId,
+        string? pluginId = null)
     {
         lock (sync)
         {
             var current = Current();
-            var binding = current.Bindings.FirstOrDefault(item => item.ConnectionId == connectionId && item.ServerId == serverId);
-            var install = current.Installations.FirstOrDefault(item => item.Metadata.Id == binding?.PluginId && item.Digest == binding.Digest);
-            return install is not null && binding is not null ? (install, binding) : null;
+            var binding = current.Bindings.FirstOrDefault(item => item.Matches(connectionId, serverId) &&
+                (pluginId is null ? item.Active : item.PluginId == pluginId));
+            if (binding is null) return null;
+            var install = current.Installations.FirstOrDefault(item => item.Metadata.Id == binding.PluginId && item.Digest == binding.Digest);
+            return install is null ? null : (install, binding);
         }
     }
 
@@ -51,19 +58,22 @@ internal sealed class SchemaLibrary
             var current = Current();
             if (!current.Installations.Any(item => item.Metadata.Id == installation.Metadata.Id && item.Digest == installation.Digest))
                 throw new InvalidDataException("Schema 插件已更新或卸载，请重新选择。");
-            var next = current.Bindings.Where(item => item.ConnectionId != connectionId || item.ServerId != serverId)
+            var next = current.Bindings
+                .Where(item => !item.Matches(connectionId, serverId) || item.PluginId != installation.Metadata.Id)
+                .Select(item => item.Active && item.Matches(connectionId, serverId) ? item with { Active = false } : item)
                 .Append(new SchemaBinding(connectionId, serverId, installation.Metadata.Id, installation.Digest, grants.Distinct().ToArray())).ToArray();
             Save(current with { Bindings = next });
         }
     }
 
-    public void ClearBinding(Guid connectionId, string serverId)
+    public void SelectBuiltIn(Guid connectionId, string serverId)
     {
         lock (sync)
         {
             var current = Current();
-            var bindings = current.Bindings.Where(item => item.ConnectionId != connectionId || item.ServerId != serverId).ToArray();
-            if (bindings.Length != current.Bindings.Length) Save(current with { Bindings = bindings });
+            var bindings = current.Bindings.Select(item => item.Active && item.Matches(connectionId, serverId)
+                ? item with { Active = false } : item).ToArray();
+            Save(current with { Bindings = bindings });
         }
     }
 

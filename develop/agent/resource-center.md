@@ -9,7 +9,7 @@
 - **Modrinth**：官方 v3 API 优先；官方请求失败时回退 MCIM 的 Modrinth v2 镜像（`mod.mcimirror.top/modrinth/v2`）。v2 镜像缺少 v3 新字段时兼容解析 `all_project_types`、`versions`、`categories`，并执行本地兼容性过滤。注意 v2 版本响应没有版本级 `environment`，回退路径只能依赖项目级服务端标记与版本级 `loaders`/`game_versions`；纯客户端项目仍会被项目级 `serverCompatible` 拦截。
 - **CurseForge**：无需用户配置 Key。通过 MSLAPI `GET /v4/software/cf_token` 获取公共令牌（Base64，解码后仅作为 `x-api-key` 请求头发送）并缓存 12 小时（401/403 清除缓存，失败 30 秒短路）；优先走 MCIM CurseForge 镜像（`mod.mcimirror.top/curseforge/v1`），失败回退官方 `api.curseforge.com`。用户自行配置的 Key 只发送给官方 API，绝不发送给镜像；有个人 Key 时官方优先，失败后可回退公共令牌镜像。令牌只是请求头，不写入日志、错误文案或配置。项目详情在镜像 404 后继续回退官方；介绍请求只有在两条路由都明确 404（或 200 但无内容）时才视为“确认无介绍”并降级为空，5xx/网络失败/令牌异常等其他双路由失败必须抛错供详情页重试，不能显示成该来源没有介绍。
 - **中文简介**：搜索/详情通过 MCIM 的 `translate/modrinth`、`translate/curseforge` 批量或单条翻译；超时或失败保留原文，不阻塞结果。
-- **聚合去重**：默认来源为“全部来源”，并行获取 Modrinth 与 CurseForge 首批结果，按 `slug`（缺省时按规范化名称）去重，再交替合并排序；用户也可单独选择 Modrinth 或 CurseForge。聚合窗口一次取首批（每来源最多 30 项），避免两套独立游标分页错位。若某来源失败且所有成功来源都没有命中，聚合层抛“部分资源来源不可用”错误供 UI 显示与重试，不能把来源故障误报成“没有匹配资源”。
+- **聚合分页**。默认并行搜索 Modrinth 与 CurseForge。每个来源按本页原始返回条数推进自己的 `offset` 或 `index`。兼容性过滤和跨页去重只改变展示数量。交替合并两边的结果，按来源与项目 ID、`slug`（缺省时按规范化名称）去重。某个来源读完后只查剩余来源。超时或请求失败保留原位置，下一页重试。全部来源读完后才显示列表结束。
 - **MCIM 国内镜像来源（`mcim`）**：独立可选来源，显示名「MCIM 国内镜像」。搜索只走国内镜像接口：Modrinth v2 镜像 `mod.mcimirror.top/modrinth/v2`（支持 mod/plugin/modpack/datapack）与 CurseForge v1 镜像 `mod.mcimirror.top/curseforge/v1`（仅 mod，沿用 MSLAPI 公共令牌与缓存/401 刷新逻辑，不读取个人 Key、不请求官方搜索）。失败不回退官方搜索：全部失败报“MCIM 国内镜像不可用”；成功来源为空且另一来源失败时报“部分 MCIM 国内镜像来源不可用…”。返回项目 `providerId` 规范化为 `modrinth`/`curseforge`，详情/版本/解析/购物车/安装复用既有 canonical 链路；`mcim` 仅约束搜索，详情/解析仍按 canonical 来源既有策略（Modrinth 官方优先→镜像回退；CurseForge 镜像优先→官方回退）。`all` 仍只聚合 Modrinth + CurseForge 两个 canonical 来源（内部各自已含 MCIM 镜像回退），不额外并入 `mcim`，避免重复查询与破坏既有失败语义；Android、Linux、Windows 三端语义一致（Android 镜像专用 CF 的 401/403 只失效公共令牌缓存、下次请求刷新，shared 则在同一请求内换令牌重试一次；Android 错误前缀为“MCIM 国内镜像不可用：部分资源来源不可用…”，shared 为“部分 MCIM 国内镜像来源不可用…”）；需要只走国内接口搜索时显式选择 `mcim`。
 - **下载镜像**：Android 本机安装器与 Rolithax Daemon 插件都按候选顺序尝试 `mod.mcimirror.top`（Modrinth `/data/...`、CurseForge `/files/...`）→ `v2.mirrors.mslmc.cn`（Modrinth `/resources/modrinth/...`、CurseForge `/resources/curseforge/...`）→ 原始 CDN；候选去重，逐个独立校验 HTTPS、443、无凭据和主机白名单，必须同时通过摘要与期望长度校验才采用，全部失败才报错。Modrinth CDN 与 CurseForge 官方 CDN 仍是最终回退。整合包清单中的每个 `downloads` 候选都会逐一尝试，不再只使用第一个地址。
 - CurseForge 的 `gameVersions` 标签含 `Client`/`Server` 时用于判断服务端兼容性（仅 Client 为不兼容，含 Server 为兼容，都无标签按未知兼容处理）。项目级 `serverCompatible` 只是 `latestFiles` 的近似展示值：Android mediator、全部来源/单来源过滤、shared 搜索与解析器都不会据此隐藏或短路 CurseForge 项目；解析时继续加载文件列表，按每个文件的 Client/Server 标签过滤并允许回溯旧版本。Windows 列表对 CF 该近似值只标注“来源标记仅客户端（以文件标签为准）”，不当作最终结论。`releaseType` 1/2/3 映射为 release/beta/alpha；`fileDate` 作为发布时间；`downloadUrl` 为空或空白时按 fileId 构造 `edge.forgecdn.net/files/{id/1000}/{id%1000}/{fileName}`（余数不补零）。
@@ -52,12 +52,16 @@ Android 本机安装与 MSLX 扩展都先核对文件路径、大小和摘要。
 - **共享核心**：`shared/src/commonMain` 的 `ResourceResolver`（纯 Kotlin 自动解析器，Android 与桌面/Windows 共用）、`ResourceCenterV2Client`（Ktor：Modrinth/CurseForge 搜索与详情、统一去重、翻译、resolve，支持独立 `mcim` 国内镜像搜索）；`ResourceModels` 为公共模型。Android app 复用同一 `ResourceCenterV2Client` 的数据语义（Provider/镜像/Resolver 实现同源移植）。
 - **Android**：资源中心页面与 `ResourceCenterViewModel` 负责搜索、详情、目标选择、清单、解析与安装；本机与远端（经插件）均支持；来源选择含 Modrinth / CurseForge / MCIM 国内镜像 / 全部来源（全部来源只聚合 Modrinth+CurseForge）。
 - **Linux**：`desktop` 的 `DesktopController` + `Main.kt` 使用 `ResourceCenterV2Client`，具备搜索、详情页、清单、自动解析结果与确认安装；不再有 Modrinth 版本列表手选；来源下拉含 MCIM 国内镜像。
-- **Windows**：`shared/src/mingwX64Main` 桥新增 `resourceSearch`/`resourceDetail`/`resourceResolve`/`resourceInstallResolved` RPC；`windows/ServerResources.cs` 实现对应 WinUI 搜索、详情页、清单、自动解析与安装；来源下拉含 MCIM 国内镜像。
+- **Windows** 的 MSLX 服务器列表和实例一级导航都可打开资源中心。宽窗口并排显示搜索结果和安装清单，窄窗口通过选项卡切换。按 Enter 搜索，从结果或详情加入清单。每个实例分别保存筛选条件、清单和任务。修改版本或加载器会使解析结果失效，必须重新解析才能安装。
+- 新建实例时可按 Minecraft 版本查询 PaperMC 稳定构建，使用带 SHA-256 的自定义下载，或指定远端已有核心。Paper 命名为 `paper-<游戏版本>.jar`，便于 MSLX 获取原版依赖并让资源中心自动选择插件。安装完成后需要启动或重启实例，再检查控制台的加载日志。
+- Windows 和 Linux 通过「加载更多资源」追加搜索结果。Windows 的 `resourceSearchPage` 首次请求省略 `offsets` 或传 `null`，后续原样回传上一页的 `nextOffsets`。空对象表示已读完。响应还包含 `projects` 和暂时不可用的来源 `unavailable`。旧接口 `resourceSearch` 保留单页数组返回值。详情、解析、安装继续使用 `resourceDetail`、`resourceResolve`、`resourceInstallResolved`。
 - **Daemon 插件**：`ResourceInstallService` 接受 `provider=modrinth|curseforge`，CF 仅 mod；服务端重新读取公开元数据校验 gameVersion/loader/服务端环境/SHA-1/依赖后，按镜像候选下载。
 
 ## 缓存与刷新
 
-Room 保存搜索项目、同步游标、ETag、版本缓存和购物清单；Paging 负责列表展示，Flow 负责状态更新。首次加载允许在兼容性过滤后继续扫描远端页面；之后按更新时间或 ETag 增量刷新，网络失败时保留离线缓存。详情页按需加载完整介绍；聚合来源不做无限滚动，使用一次性首批窗口。
+Android 用 Paging 滚动加载。资源缓存数据库从版本 4 升到 5，新增 `resource_sync.sourceOffsets`。Room 在同一事务内保存各来源的位置和列表条目。单一来源仍使用 `nextOffset`。过滤或去重后整页为空且还有下一页时继续扫描。刷新失败时保留已有列表，详情页按需加载完整介绍。
+
+Windows 可设置 `ROLITHAX_CORE_DLL_DIR` 指向包含核心 DLL 的目录，运行 `python windows/tests/resource_live_probe.py --paging-only`。该测试通过公开接口分别读取「全部来源」和「MCIM 国内镜像」的前三页模组，检查两个来源的进度、跨页去重和结果增长，无需连接真实 Daemon。
 
 UI 必须区分以下状态：
 

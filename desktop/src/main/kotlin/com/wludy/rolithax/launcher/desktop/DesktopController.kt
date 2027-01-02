@@ -3,6 +3,7 @@ package com.wludy.rolithax.launcher.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.wludy.rolithax.launcher.data.resources.ResourceIndex
 import com.wludy.rolithax.launcher.shared.DaemonClient
 import com.wludy.rolithax.launcher.shared.DaemonUser
 import com.wludy.rolithax.launcher.shared.DaemonProfile
@@ -118,6 +119,7 @@ internal data class DesktopState(
     val resourceTargetVersion: String = "",
     val resourceTargetLoader: String = "",
     val resourceProjects: List<ResourceProject> = emptyList(),
+    val resourceOffsets: Map<String, Int> = emptyMap(),
     val resourceHasSearched: Boolean = false,
     val resourceSearching: Boolean = false,
     val resourceProject: ResourceProject? = null,
@@ -490,6 +492,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
         val target = parseResourceTarget(instance.core)
         state = state.copy(
             resourceInstance = instance,
+            resourceOffsets = emptyMap(),
             resourceQuery = "",
             resourceProviderId = ResourceCenterV2Client.PROVIDER_ALL,
             resourceType = defaultResourceTypeForLoader(target.loader),
@@ -511,15 +514,20 @@ internal class DesktopController(private val scope: CoroutineScope) {
         )
     }
 
+    private fun DesktopState.clearResourceSearch() = copy(
+        resourceHasSearched = false, resourceProjects = emptyList(), resourceOffsets = emptyMap(), notice = null,
+    )
+
     fun updateResourceQuery(query: String) {
         if (state.resourceInstance == null || state.busy) return
-        state = state.copy(resourceQuery = query)
+        if (query != state.resourceQuery) state = state.clearResourceSearch().copy(resourceQuery = query)
     }
 
     fun updateResourceProvider(providerId: String) {
         if (state.resourceInstance == null || state.busy) return
         val normalized = normalizeResourceProvider(providerId)
-        state = state.copy(
+        if (normalized == state.resourceProviderId) return
+        state = state.clearResourceSearch().copy(
             resourceProviderId = normalized,
             resourceType = normalizeResourceType(state.resourceType, normalized),
         )
@@ -528,7 +536,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
     fun updateResourceType(type: String) {
         if (state.resourceInstance == null || state.busy) return
         val normalized = normalizeResourceType(type, state.resourceProviderId)
-        if (normalized != state.resourceType) state = state.copy(resourceType = normalized)
+        if (normalized != state.resourceType) state = state.clearResourceSearch().copy(resourceType = normalized)
     }
 
     fun updateResourceTarget(gameVersion: String, loader: String) {
@@ -537,7 +545,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
         if (state.resourceResolving || state.resourceInstalling || resourceTaskActive(state.resourceTask?.status)) return
         if (gameVersion == state.resourceTargetVersion && loader == state.resourceTargetLoader) return
         val targetChanged = gameVersion.trim() != state.resourceTargetVersion.trim() || loader.trim() != state.resourceTargetLoader.trim()
-        state = state.copy(
+        state = state.clearResourceSearch().copy(
             resourceTargetVersion = gameVersion,
             resourceTargetLoader = loader,
             resourceResolution = if (targetChanged) null else state.resourceResolution,
@@ -545,53 +553,51 @@ internal class DesktopController(private val scope: CoroutineScope) {
         )
     }
 
-    fun searchResources(query: String, type: String, gameVersion: String, loader: String, providerId: String) {
+    fun searchResources(append: Boolean) {
         if (state.busy || state.resourceSearching || state.resourceDetailLoading) return
         val instance = state.resourceInstance ?: return
         val connectionId = state.selectedId
-        val normalizedProvider = normalizeResourceProvider(providerId)
-        val normalizedType = normalizeResourceType(type, normalizedProvider)
-        val normalizedQuery = query.trim()
-        val normalizedVersion = gameVersion.trim()
-        val normalizedLoader = loader.trim()
-        val targetChanged = normalizedVersion != state.resourceTargetVersion.trim() || normalizedLoader != state.resourceTargetLoader.trim()
+        val previous = state
+        if (append && previous.resourceOffsets.isEmpty()) return
         resourceDetailRequest++
         resourceDetailJob?.cancel()
         state = state.copy(
             busy = true,
             resourceSearching = true,
-            resourceQuery = query,
-            resourceProviderId = normalizedProvider,
-            resourceType = normalizedType,
-            resourceTargetVersion = gameVersion,
-            resourceTargetLoader = loader,
             resourceProject = null,
             resourceDetailLoading = false,
             resourceDetailError = null,
-            resourceResolution = if (targetChanged) null else state.resourceResolution,
             error = null,
             notice = null,
         )
         job = scope.launch {
             try {
-                val projects = resourceClient.search(
-                    query = normalizedQuery,
-                    type = normalizedType,
-                    gameVersion = normalizedVersion,
-                    loader = normalizedLoader,
-                    providerId = normalizedProvider,
+                val page = resourceClient.searchPage(
+                    query = previous.resourceQuery.trim(),
+                    type = previous.resourceType,
+                    gameVersion = previous.resourceTargetVersion.trim(),
+                    loader = previous.resourceTargetLoader.trim(),
+                    providerId = previous.resourceProviderId,
                     limit = RESOURCE_SEARCH_LIMIT,
                     serverOnly = true,
+                    offsets = previous.resourceOffsets.takeIf { append },
                 )
                 if (!resourceContextCurrent(connectionId, instance.id)) return@launch
-                state = state.copy(resourceProjects = projects, resourceHasSearched = true, error = null)
+                val index = ResourceIndex()
+                val projects = if (append) (previous.resourceProjects + page.projects).filter(index::add) else page.projects
+                val missing = page.unavailable.joinToString("、", transform = ::resourceProviderLabel)
+                state = state.copy(
+                    resourceProjects = projects,
+                    resourceOffsets = page.nextOffsets,
+                    resourceHasSearched = true,
+                    notice = missing.takeIf { it.isNotEmpty() }?.let { "$it 暂时不可用，加载下一页时会重试。" },
+                    error = null,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (resourceContextCurrent(connectionId, instance.id)) {
                     state = state.copy(
-                        resourceProjects = emptyList(),
-                        resourceHasSearched = true,
                         error = resourceErrorMessage("资源搜索失败，请检查网络后重试。", e),
                     )
                 }
@@ -911,6 +917,7 @@ internal class DesktopController(private val scope: CoroutineScope) {
         resourceTaskPollJob?.cancel()
         state = state.copy(
             resourceInstance = null,
+            resourceOffsets = emptyMap(),
             resourceQuery = "",
             resourceProviderId = ResourceCenterV2Client.PROVIDER_ALL,
             resourceType = "mod",

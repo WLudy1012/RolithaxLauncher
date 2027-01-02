@@ -3,7 +3,7 @@ package com.wludy.rolithax.launcher.desktop
 import androidx.compose.runtime.Composable
 
 @Composable
-internal fun DesktopLayoutFixture(state: DesktopState) {
+internal fun DesktopLayoutFixture(state: DesktopState, onSearchResources: (Boolean) -> Unit = {}) {
     DesktopContent(
         state = state,
         onConnect = { _, _, _, _, _ -> },
@@ -37,7 +37,7 @@ internal fun DesktopLayoutFixture(state: DesktopState) {
         onChangePlugin = { _, _ -> },
         onClosePlugins = {},
         onOpenResources = { _ -> },
-        onSearchResources = { _, _, _, _, _ -> },
+        onSearchResources = onSearchResources,
         onResourceQueryChange = { _ -> },
         onResourceProviderChange = { _ -> },
         onResourceTypeChange = { _ -> },

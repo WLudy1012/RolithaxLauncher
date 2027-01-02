@@ -40,7 +40,10 @@ data class ResourceSyncEntity(
     val endReached: Boolean,
     val syncedAt: Long,
     val etag: String?,
+    val sourceOffsets: String? = null,
 )
+
+data class CachedResourceKey(val providerId: String, val id: String, val slug: String?, val name: String)
 
 @Entity(tableName = "resource_versions", primaryKeys = ["projectId", "id"])
 data class ResourceVersionEntity(
@@ -69,8 +72,11 @@ data class ResourceCartEntity(
 
 @Dao
 interface ResourceDao {
-    @Query("SELECT * FROM resource_items WHERE queryKey = :key ORDER BY position")
+    @Query("SELECT i.* FROM resource_items i LEFT JOIN resource_sync s ON s.queryKey = i.queryKey WHERE i.queryKey = :key ORDER BY i.position")
     fun pagingSource(key: String): PagingSource<Int, ResourceItemEntity>
+
+    @Query("SELECT providerId, id, slug, name FROM resource_items WHERE queryKey = :key")
+    suspend fun cachedKeys(key: String): List<CachedResourceKey>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putItems(items: List<ResourceItemEntity>)
@@ -108,7 +114,7 @@ interface ResourceDao {
 
 @Database(
     entities = [ResourceItemEntity::class, ResourceSyncEntity::class, ResourceVersionEntity::class, ResourceCartEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class ResourceDatabase : RoomDatabase() {
@@ -131,6 +137,12 @@ abstract class ResourceDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE resource_items ADD COLUMN slug TEXT")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE resource_sync ADD COLUMN sourceOffsets TEXT")
             }
         }
     }

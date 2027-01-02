@@ -270,40 +270,45 @@ private class ResourceRemoteMediator(
 
     override suspend fun load(loadType: LoadType, state: PagingState<Int, ResourceItemEntity>): MediatorResult {
         return try {
+            if (loadType == LoadType.PREPEND) return MediatorResult.Success(true)
             val sync = dao.syncInfo(filter.key)
-            if (loadType == LoadType.APPEND && sync?.endReached == true) return MediatorResult.Success(true)
-            var offset = if (loadType == LoadType.REFRESH) 0 else sync?.nextOffset ?: 0
-            val etag = if (loadType == LoadType.REFRESH && sync?.endReached != false) sync?.etag else null
-            var lastTag: String? = sync?.etag
-            val refreshOffset = if (loadType == LoadType.REFRESH) maxOf(sync?.nextOffset ?: 0, state.config.initialLoadSize) else 0
-            val desiredItems = if (loadType == LoadType.REFRESH) state.config.initialLoadSize else state.config.pageSize
-            val maxAttempts = if (loadType == LoadType.REFRESH) {
-                if (sync == null) MAX_INITIAL_SCAN_PAGES
-                else maxOf(MAX_APPEND_SCAN_PAGES, refreshOffset / ResourceRepository.PAGE_SIZE + 2)
-            } else MAX_APPEND_SCAN_PAGES
-            var total = sync?.totalHits ?: 0
-            var endReached = false
+            val refresh = loadType == LoadType.REFRESH
+            if (!refresh && sync?.endReached == true) return MediatorResult.Success(true)
+            val resume = !refresh || (sync?.endReached == false && dao.itemCount(filter.key) == 0)
+            var offset = if (resume) sync?.nextOffset ?: 0 else 0
+            var offsets = if (resume) sync?.sourceOffsets?.let { encoded ->
+                com.google.gson.JsonParser.parseString(encoded).asJsonObject.entrySet().associate { it.key to it.value.asInt }
+            } else null
+            var lastTag = if (resume) sync?.etag else null
+            val etag = sync?.takeIf { !resume && it.endReached && it.nextOffset <= ResourceRepository.PAGE_SIZE }?.etag
+            val maxAttempts = if (refresh) MAX_INITIAL_SCAN_PAGES else MAX_APPEND_SCAN_PAGES
+            val seen = ResourceIndex()
+            val cached = if (refresh) emptyList() else dao.cachedKeys(filter.key)
+            cached.forEach { seen.add(it.providerId, it.id, it.slug, it.name) }
             val items = mutableListOf<ResourceItemEntity>()
-            var rawFetched = 0
             var attempts = 0
+            var total: Int
+            var endReached: Boolean
             do {
-                val page = provider.search(filter, ResourceRepository.PAGE_SIZE, offset, if (attempts == 0) etag else null)
+                val page = provider.searchPage(
+                    filter, ResourceRepository.PAGE_SIZE, offset, if (attempts == 0) etag else null, offsets,
+                )
                 if (page.notModified) {
-                    sync?.let { cached ->
-                        dao.saveSyncInfo(cached.copy(syncedAt = System.currentTimeMillis()))
-                    }
+                    sync?.let { dao.saveSyncInfo(it.copy(syncedAt = System.currentTimeMillis())) }
                     return MediatorResult.Success(sync?.endReached ?: true)
                 }
-                if (offset == 0) lastTag = page.etag ?: lastTag
-                total = page.totalHits
-                rawFetched = page.resultCount
-                val pageItems = page.projects.filter { project -> keepResourceForFilter(project, filter) }
-                val start = if (loadType == LoadType.REFRESH) items.size else dao.itemCount(filter.key) + items.size
-                items += pageItems.mapIndexed { index, project -> project.toEntity(filter.key, start + index) }
-                offset += rawFetched
-                endReached = rawFetched == 0 || offset >= total
+                if (attempts == 0 && !resume) lastTag = page.etag
+                for (project in page.projects) {
+                    if (keepResourceForFilter(project, filter) && seen.add(project)) {
+                        items += project.toEntity(filter.key, cached.size + items.size)
+                    }
+                }
+                offsets = page.nextOffsets
+                offset = if (offsets == null) offset + page.resultCount else cached.size + items.size
+                total = if (offsets == null) page.totalHits else offset
+                endReached = offsets?.isEmpty() ?: (page.resultCount == 0 || offset >= total)
                 attempts++
-            } while (!endReached && attempts < maxAttempts && (items.size < desiredItems || (loadType == LoadType.REFRESH && offset < refreshOffset)))
+            } while (!endReached && attempts < maxAttempts && items.isEmpty())
 
             database.withTransaction {
                 if (loadType == LoadType.REFRESH) dao.clearItems(filter.key)
@@ -316,6 +321,9 @@ private class ResourceRemoteMediator(
                         endReached = endReached,
                         syncedAt = System.currentTimeMillis(),
                         etag = lastTag,
+                        sourceOffsets = offsets?.let { values ->
+                            JsonObject().apply { values.forEach { (source, next) -> addProperty(source, next) } }.toString()
+                        },
                     ),
                 )
             }
