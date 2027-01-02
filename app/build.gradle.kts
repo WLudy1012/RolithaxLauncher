@@ -25,9 +25,9 @@ android {
         applicationId = "com.wludy.rolithax.launcher"
         minSdk = 24
         targetSdk = 35
-        versionCode = 57
+        versionCode = 58
         // 本地打包脚本可通过 -PversionName 覆盖版本名。
-        versionName = (project.findProperty("versionName") as String?) ?: "1.9.4"
+        versionName = (project.findProperty("versionName") as String?) ?: "1.9.5"
 
         ndk {
             // arm64 真机 + x86_64 模拟器（本机开服调试用）
