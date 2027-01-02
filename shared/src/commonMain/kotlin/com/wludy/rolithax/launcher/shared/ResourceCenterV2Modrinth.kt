@@ -1,10 +1,12 @@
 package com.wludy.rolithax.launcher.shared
 
+import com.wludy.rolithax.launcher.data.resources.ResourceBatch
 import com.wludy.rolithax.launcher.data.resources.ResourceFilter
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.data.resources.ResourceVersion
 import com.wludy.rolithax.launcher.data.resources.matchesVersion
 import com.wludy.rolithax.launcher.data.resources.resourceSearchLoaders
+import com.wludy.rolithax.launcher.data.resources.searchTotal
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -20,14 +22,19 @@ import kotlinx.serialization.json.put
  * `mcim` 国内来源只调用 [searchMirror]，不访问官方 API，也不回退官方。
  */
 internal class ModrinthV2Remote(private val client: HttpClient, private val json: Json) {
-    suspend fun search(type: String, query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> {
-        val params = searchParams(type, query, gameVersion, loader, limit)
-        return withFallback { base, routeLabel -> searchAt(base, routeLabel, type, params) }
+    suspend fun search(
+        type: String, query: String, gameVersion: String, loader: String, limit: Int, offset: Int, mirrorOnly: Boolean,
+    ): ResourceBatch {
+        val params = searchParams(type, query, gameVersion, loader, limit, offset)
+        val body = if (mirrorOnly) searchAt(MODRINTH_MIRROR_BASE, MCIM_MODRINTH_ROUTE_LABEL, params)
+        else withFallback { base, label -> searchAt(base, label, params) }
+        val hits = body.arrayValue("hits") ?: throw ResourceClientException("Modrinth 未返回搜索结果")
+        val projects = hits.mapNotNull { hit ->
+            parseModrinthProject(hit as? JsonObject ?: return@mapNotNull null, fallbackType = type, includeDescription = false)
+                ?.takeIf { it.id.isNotBlank() }
+        }
+        return ResourceBatch(projects, hits.size, searchTotal(body.intValue("total_hits"), offset, hits.size, limit))
     }
-
-    /** 仅走 MCIM Modrinth v2 镜像搜索；失败直接抛出，不回退官方 API。 */
-    suspend fun searchMirror(type: String, query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
-        searchAt(MODRINTH_MIRROR_BASE, MCIM_MODRINTH_ROUTE_LABEL, type, searchParams(type, query, gameVersion, loader, limit))
 
     private fun searchParams(
         type: String,
@@ -35,29 +42,26 @@ internal class ModrinthV2Remote(private val client: HttpClient, private val json
         gameVersion: String,
         loader: String,
         limit: Int,
+        offset: Int,
     ): List<Pair<String, String>> = listOf(
         "query" to query,
         "limit" to limit.toString(),
-        "offset" to "0",
+        "offset" to offset.toString(),
         "facets" to buildModrinthSearchFacets(type, gameVersion, loader),
     )
 
     private suspend fun searchAt(
         base: String,
         routeLabel: String,
-        type: String,
         params: List<Pair<String, String>>,
-    ): List<ResourceProject> {
-        val body = client.resourceGetJson(
+    ): JsonObject {
+        return client.resourceGetJson(
             url = base + "search",
             json = json,
             routeLabel = routeLabel,
             query = params,
             reasonForStatus = ::modrinthHttpReason,
         ) as? JsonObject ?: throw ResourceClientException("${routeLabel}响应格式无效")
-        return body.objects("hits").mapNotNull { hit ->
-            parseModrinthProject(hit, fallbackType = type, includeDescription = false)?.takeIf { it.id.isNotBlank() }
-        }
     }
 
     suspend fun project(projectId: String, typeHint: String?): ResourceProject {

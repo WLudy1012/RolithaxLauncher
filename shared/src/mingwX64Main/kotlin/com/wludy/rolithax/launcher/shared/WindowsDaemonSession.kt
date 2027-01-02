@@ -2,6 +2,7 @@ package com.wludy.rolithax.launcher.shared
 
 import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
+import com.wludy.rolithax.launcher.data.resources.mergeKey
 import com.wludy.rolithax.launcher.shared.console.ConsolePanelSnapshot
 import com.wludy.rolithax.launcher.shared.console.ConsolePluginCompiler
 import com.wludy.rolithax.launcher.shared.console.ConsolePluginException
@@ -157,15 +158,8 @@ internal class WindowsDaemonSession(
             "updateProfile" -> updateSelfWithMessage(args)?.let(::JsonPrimitive)
             "pluginsMods" -> json.encodeToJsonElement(listPluginsMods(args.id, args.requiredString("mode")))
             "setPluginsMods" -> setPluginsMods(args.id, args.requiredString("mode"), args.requiredString("action"), args.strings("targets")).let { null }
-            "resourceSearch" -> JsonArray(resourceCenter.value.search(
-                query = args.string("query").orEmpty().trim(),
-                type = args.requiredString("type"),
-                gameVersion = args.string("gameVersion").orEmpty().trim(),
-                loader = args.string("loader").orEmpty().trim(),
-                providerId = args.string("providerId").orEmpty().trim().ifEmpty { ResourceCenterV2Client.PROVIDER_ALL },
-                limit = args.number("limit")?.toInt()?.coerceIn(1, 100) ?: 30,
-                serverOnly = args.flag("serverOnly"),
-            ).map { it.resourceJson(includeFullDescription = false) })
+            "resourceSearch" -> searchResources(args, paged = false)
+            "resourceSearchPage" -> searchResources(args, paged = true)
             "resourceDetail" -> resourceCenter.value.detail(args.projectPlaceholder())
                 .resourceJson(includeFullDescription = true)
             "resourceResolve" -> resolveResources(args)
@@ -182,6 +176,31 @@ internal class WindowsDaemonSession(
                 }
             }
             else -> throw IllegalArgumentException("未知操作")
+        }
+    }
+
+    private suspend fun searchResources(args: JsonObject, paged: Boolean): JsonElement {
+        val limit = args.number("limit")?.toInt()?.coerceIn(1, 100) ?: 30
+        val offsets = if (paged) (args["offsets"] as? JsonObject)?.let {
+            Json.decodeFromJsonElement<Map<String, Int>>(it)
+        } else null
+        val page = resourceCenter.value.searchPage(
+            query = args.string("query").orEmpty().trim(),
+            type = args.requiredString("type"),
+            gameVersion = args.string("gameVersion").orEmpty().trim(),
+            loader = args.string("loader").orEmpty().trim(),
+            providerId = args.string("providerId").orEmpty(),
+            limit = if (paged) limit else maxOf(limit, AGGREGATE_PER_PROVIDER_LIMIT),
+            serverOnly = args.flag("serverOnly"),
+            offsets = offsets,
+        )
+        val projects = if (paged) page.projects else page.projects.take(limit)
+        val items = JsonArray(projects.map { it.resourceJson(includeFullDescription = false) })
+        if (!paged) return items
+        return buildJsonObject {
+            put("projects", items)
+            put("nextOffsets", Json.encodeToJsonElement(page.nextOffsets))
+            put("unavailable", Json.encodeToJsonElement(page.unavailable))
         }
     }
 
@@ -515,6 +534,7 @@ private fun JsonObject.projectPlaceholder(requireType: Boolean = false): Resourc
 }
 
 private fun ResourceProject.resourceJson(includeFullDescription: Boolean): JsonObject = buildJsonObject {
+    put("mergeKey", mergeKey())
     val descriptionText = if (includeFullDescription) {
         description?.takeIf { it.isNotBlank() } ?: summary
     } else {

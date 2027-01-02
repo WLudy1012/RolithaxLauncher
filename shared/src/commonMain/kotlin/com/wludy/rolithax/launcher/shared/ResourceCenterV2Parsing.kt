@@ -25,6 +25,7 @@ internal const val MAX_SEARCH_LIMIT = 100
 internal const val CF_MODS_CLASS_ID = 6
 internal const val CF_MINECRAFT_GAME_ID = 432
 internal const val CF_MAX_FILES_PAGE = 50
+internal const val CF_MAX_SEARCH_WINDOW = 10_000
 internal const val CF_MAX_FILE_PAGES = 10
 
 internal val SUPPORTED_RESOURCE_TYPES = setOf("mod", "plugin", "modpack", "datapack")
@@ -60,13 +61,6 @@ internal fun matchesResourceSearchFilter(project: ResourceProject, type: String,
     val accepted = resourceSearchLoaders(type, loader)
     if (accepted.isNotEmpty() && project.loaders.isNotEmpty() && project.loaders.none { it.lowercase() in accepted }) return false
     return true
-}
-
-internal fun projectDedupeKey(project: ResourceProject): String {
-    val slug = project.slug?.trim()?.lowercase().orEmpty()
-    if (slug.isNotEmpty()) return "slug:$slug"
-    val normalized = project.name.lowercase().filter(Char::isLetterOrDigit)
-    return if (normalized.isNotEmpty()) "name:$normalized" else "${project.providerId.orEmpty()}:${project.id.lowercase()}"
 }
 
 /**

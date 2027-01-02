@@ -65,7 +65,7 @@ fun sessionCall(
         val data = runBlocking {
             when (name) {
                 "downloadFile", "uploadFile" -> daemon.call(name, args)
-                "resourceSearch", "resourceDetail" -> withTimeout(90_000) { daemon.call(name, args) }
+                "resourceSearch", "resourceSearchPage", "resourceDetail" -> withTimeout(90_000) { daemon.call(name, args) }
                 "resourceResolve" -> withTimeout(180_000) { daemon.call(name, args) }
                 "resourceInstallResolved" -> withTimeout(90_000) { daemon.call(name, args) }
                 else -> withTimeout(30_000) { daemon.call(name, args) }

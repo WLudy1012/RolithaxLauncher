@@ -1,9 +1,11 @@
 package com.wludy.rolithax.launcher.shared
 
+import com.wludy.rolithax.launcher.data.resources.ResourceBatch
 import com.wludy.rolithax.launcher.data.resources.ResourceFilter
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
 import com.wludy.rolithax.launcher.data.resources.ResourceVersion
 import com.wludy.rolithax.launcher.data.resources.matchesVersion
+import com.wludy.rolithax.launcher.data.resources.searchTotal
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -37,32 +39,20 @@ private fun curseForgeHttpReason(route: CurseForgeRoute, status: Int): String = 
  * CurseForge 来源：不需要用户配置私有 Key。先用 MSLAPI 公共令牌走 MCIM 镜像，
  * 失败回退官方 API（同一公共令牌仅放 `x-api-key` 请求头，不写日志/错误文案）。
  * 公共令牌 401/403 时失效缓存，并用新令牌重试一次。
- * `mcim` 国内来源只调用 [searchMirror]，仅走 MCIM 镜像、不回退官方 API。
+ * `mcim` 国内来源仅走 MCIM 镜像，不回退官方 API。
  */
 internal class CurseForgeV2Remote(
     private val client: HttpClient,
     private val json: Json,
     private val tokens: CurseForgeTokenSource,
 ) {
-    suspend fun search(query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
-        searchWithRoutes(CurseForgeRoute.values().toList(), null, query, gameVersion, loader, limit)
-
-    /**
-     * 仅走 MCIM CurseForge v1 镜像搜索（`mcim` 国内来源专用），失败不回退官方 API。
-     * 仍沿用 MSLAPI 公共令牌与 401/403 失效缓存后重试一次的逻辑，不发送用户个人 Key。
-     */
-    suspend fun searchMirror(query: String, gameVersion: String, loader: String, limit: Int): List<ResourceProject> =
-        searchWithRoutes(listOf(CurseForgeRoute.MIRROR), MCIM_CURSEFORGE_ROUTE_LABEL, query, gameVersion, loader, limit)
-
-    private suspend fun searchWithRoutes(
-        routes: List<CurseForgeRoute>,
-        routeLabel: String?,
-        query: String,
-        gameVersion: String,
-        loader: String,
-        limit: Int,
-    ): List<ResourceProject> {
-        val pageSize = limit.coerceIn(1, CF_MAX_FILES_PAGE)
+    suspend fun search(
+        query: String, gameVersion: String, loader: String, limit: Int, offset: Int, mirrorOnly: Boolean,
+    ): ResourceBatch {
+        if (offset >= CF_MAX_SEARCH_WINDOW) return ResourceBatch(emptyList(), 0, CF_MAX_SEARCH_WINDOW)
+        val routes = if (mirrorOnly) listOf(CurseForgeRoute.MIRROR) else CurseForgeRoute.values().toList()
+        val routeLabel = if (mirrorOnly) MCIM_CURSEFORGE_ROUTE_LABEL else null
+        val pageSize = minOf(limit, CF_MAX_FILES_PAGE, CF_MAX_SEARCH_WINDOW - offset)
         val params = buildList {
             add("sortField" to "2")
             add("sortOrder" to "desc")
@@ -73,13 +63,16 @@ internal class CurseForgeV2Remote(
                 add("gameVersion" to gameVersion)
                 curseForgeLoaderId(loader)?.let { add("modLoaderType" to it.toString()) }
             }
-            add("index" to "0")
+            add("index" to offset.toString())
             add("pageSize" to pageSize.toString())
         }
         val body = withFallback(routes = routes, routeLabel = routeLabel, notFoundIsFinal = false) { route, token ->
             get(route, token, "mods/search", params, routeLabel)
         } as? JsonObject ?: throw ResourceClientException("${routeLabel ?: "CurseForge "}响应格式无效")
-        return body.objects("data").mapNotNull(::parseCurseForgeProject)
+        val records = body.arrayValue("data") ?: throw ResourceClientException("CurseForge 未返回搜索结果")
+        val total = searchTotal(body.objectValue("pagination")?.intValue("totalCount"), offset, records.size, pageSize)
+        val projects = records.mapNotNull { (it as? JsonObject)?.let(::parseCurseForgeProject) }
+        return ResourceBatch(projects, records.size, total.coerceAtMost(CF_MAX_SEARCH_WINDOW))
     }
 
     suspend fun project(projectId: String, includeDescription: Boolean): ResourceProject? {

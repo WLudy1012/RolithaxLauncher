@@ -17,6 +17,7 @@ LOG = "控制台连接成功"
 PAPER_LOG = "There are 2 of a max of 20 players online: Steve, Alex"
 FILE = "motd=测试服\n".encode()
 HUB = "/api/hubs/instanceControlHub"
+CREATION_HUB = "/api/hubs/creationProgressHub"
 SCHEMA = "/api/plugin/mslx-plugin-rolithax/schema"
 COMMAND = threading.Event()
 RAW_COMMAND = threading.Event()
@@ -81,6 +82,17 @@ class Daemon(BaseHTTPRequestHandler):
             self.envelope([dict(id="fixture.status", title="测试任务", description="C ABI fixture")])
         elif url.path == "/api/files/instance/7/download" and parse_qs(url.query).get("path") == ["服务器.properties"]:
             self.reply(200, FILE, "application/octet-stream")
+        elif url.path == CREATION_HUB and self.headers.get("Upgrade", "").lower() == "websocket":
+            self.websocket()
+            if self.read_message().get("protocol") != "json":
+                return
+            self.send_message({})
+            track = self.read_message()
+            if track.get("target") != "TrackServer" or track.get("arguments") != ["7"]:
+                return
+            self.send_message(dict(type=1, target="StatusUpdate", arguments=["7", "服务器创建成功！", 100]))
+            self.send_message(dict(type=1, target="StatusUpdate", arguments=["8", "无关任务", -1]))
+            self.rfile.read(2)
         elif url.path == HUB and parse_qs(url.query).get("id") == ["fixture-hub"] and self.headers.get("Upgrade", "").lower() == "websocket":
             self.console()
         else:
@@ -98,13 +110,17 @@ class Daemon(BaseHTTPRequestHandler):
         elif path == "/api/plugin/mslx-plugin-rolithax/resources/install/fixture-install/cancel":
             RESOURCE_CANCEL.set()
             self.envelope(None)
+        elif path == "/api/instance/createServer":
+            request = json.loads(body)
+            assert request["core"] == "paper-1.21.4.jar" and request["coreSha256"] == "a" * 64
+            self.envelope(dict(serverId=7))
         elif path == "/api/instance/action":
             if json.loads(body) == dict(id=7, action="stop"):
                 ACTION.set()
                 self.envelope(None)
             else:
                 self.envelope(None, 400)
-        elif path == f"{HUB}/negotiate":
+        elif path in (f"{HUB}/negotiate", f"{CREATION_HUB}/negotiate"):
             self.reply(200, json.dumps(dict(
                 connectionToken="fixture-hub",
                 availableTransports=[dict(transport="WebSockets", transferFormats=["Text"])],
@@ -134,6 +150,7 @@ class Daemon(BaseHTTPRequestHandler):
         if join.get("target") != "JoinGroup" or join.get("arguments") != [7] or not join.get("invocationId"):
             return
         self.send_message(dict(type=3, invocationId=join["invocationId"]))
+        self.send_message(dict(type=1, target="RequireEULA", arguments=[]))
         self.send_message(dict(type=1, target="ReceiveLog", arguments=[LOG]))
         for command, event in (("say 测试", RAW_COMMAND), ("list", COMMAND)):
             message = self.read_message()
@@ -236,18 +253,32 @@ def verify(library):
 
         session = open_session()
 
-        def request(name, **args):
-            return read(lib.rolithax_session_call(session, name.encode(), encoded(args)))
+        def request(operation, **args):
+            return read(lib.rolithax_session_call(session, operation.encode(), encoded(args)))
 
-        def call(name, **args):
-            reply = request(name, **args)
+        def call(operation, **args):
+            reply = request(operation, **args)
             assert reply["ok"], reply
             return reply["data"]
 
         try:
             assert call("status")["version"] == "fixture"
             assert call("instances")[0]["name"] == "测试服"
+            created = call("createInstance", name="Paper", core="paper-1.21.4.jar", minM=512, maxM=2048,
+                           coreUrl="https://example.com/paper.jar", coreSha256="a" * 64)
+            assert created == "7"
+            call("creationStart", serverId=created)
+            for _ in range(100):
+                progress = call("creationPoll")
+                if "progress" in progress:
+                    break
+                time.sleep(0.1)
+            assert progress.get("serverId") == created and progress.get("progress") == 100, progress
+            call("creationStop")
             # Resource center v2 bridge: validation and resolver target guards need no network.
+            empty = call("resourceSearchPage", type="mod", providerId="all", offsets={})
+            assert empty == {"projects": [], "nextOffsets": {}, "unavailable": []}, empty
+            assert not request("resourceSearchPage", type="plugin", providerId="all", offsets={"modrinth": -1})["ok"]
             bad_type = request("resourceSearch", query="", type="bogus", gameVersion="1.21.1", loader="paper", providerId="all")
             assert not bad_type["ok"] and "不支持的资源类型" in bad_type["error"], bad_type
             bad_source = request("resourceSearch", query="", type="mod", gameVersion="1.21.1", loader="fabric", providerId="bogus")
@@ -303,6 +334,7 @@ def verify(library):
                     break
                 time.sleep(0.1)
             assert snapshot["lines"] == [dict(sequence=1, line=LOG)], snapshot
+            assert snapshot["eulaRequired"] is True, snapshot
             panel = snapshot["panel"]
             assert panel["pluginId"] == "rolithax.paper"
             unchanged = call("consolePoll", **console, afterSequence=1, afterPanelRevision=panel["revision"])
@@ -374,6 +406,19 @@ def verify(library):
             restored = call("consolePanelRestore", **console)
             assert restored["pluginId"] == "rolithax.paper" and restored["revision"] > granted["revision"]
             assert "Steve" in json.dumps(restored["values"])
+            for _ in range(3):
+                yaml_panel = call("consolePanelImport", **console, source=source, allowedCommands=["query"])
+                query = dict(**console, packageRevision=yaml_panel["packageRevision"], actionId="query")
+                assert call("consolePanelPrepareAction", **query) == "list"
+                lua_panel = call("consolePanelImport", **console, source=source_v3, allowedCommands=[])
+                assert not request("consolePanelPrepareAction", **query)["ok"]
+                denied_task = dict(**console, packageRevision=lua_panel["packageRevision"], actionId="task")
+                assert call("consolePanelPrepareIntent", **denied_task) is None
+                assert not request("schemaRunTask", **denied_task, taskId="fixture.status")["ok"]
+                previous = restored["packageRevision"]
+                restored = call("consolePanelRestore", **console)
+                assert previous < yaml_panel["packageRevision"] < lua_panel["packageRevision"] < restored["packageRevision"]
+                assert restored["pluginId"] == "rolithax.paper" and "Steve" in json.dumps(restored["values"])
             call("consoleStop")
             assert not request("consolePanelPrepareAction", **action)["ok"]
             redirected = open_session("/redirect")

@@ -118,7 +118,69 @@ try
         }
         catch (InvalidDataException) { passed++; }
     }
-    Console.WriteLine($"Windows update and connection checks passed: {passed}");
+    Check(ResourceTarget.FromCore("paper-1.21.4-232.jar") == new ResourceTarget("1.21.4", "paper", "plugin"), "Paper target");
+    Check(ResourceTarget.FromCore("NeoForge-21.4.10.jar") == new ResourceTarget("", "neoforge", "mod"), "not a Minecraft version");
+    Check(ResourceTarget.FromCore("fabric-server-mc.1.21.4-loader.0.16.10.jar") ==
+        new ResourceTarget("1.21.4", "fabric", "mod"), "Fabric target");
+    Check(ResourceTarget.FromCore("vanilla-26.1.jar") == new ResourceTarget("26.1", "vanilla", "datapack"), "vanilla target");
+    Check(ServerCore.ValidVersion("1.21.4") && !ServerCore.ValidVersion("1.21/../") && !ServerCore.ValidVersion("1.21\n"), "version path");
+    Check(ServerCore.ValidDownloadName("Paper-1.21.4.jar") && !ServerCore.ValidDownloadName("../test.jar") &&
+        !ServerCore.ValidDownloadName(@"..\test.jar") && !ServerCore.ValidDownloadName("file.bat"), "remote core filename");
+    Check(!ServerCore.ValidSource("https://example.com/core", "abc") &&
+        !ServerCore.ValidSource("http://example.com/core", hash) &&
+        !ServerCore.ValidSource("https://user@example.com/core", hash), "download constraints");
+    object Build(int id, string channel, string host) => new
+    {
+        id, channel, downloads = new Dictionary<string, object>
+        {
+            ["server:default"] = new { url = $"https://{host}/build/{id}", checksums = new { sha256 = hash } },
+        },
+    };
+    var builds = JsonSerializer.SerializeToElement(new[] {
+        Build(1, "STABLE", "fill-data.papermc.io"), Build(4, "ALPHA", "fill-data.papermc.io"),
+        Build(3, "STABLE", "other.example"), Build(2, "STABLE", "fill-data.papermc.io")
+    });
+    Check(ServerCore.SelectPaperBuild("1.21.4", builds) ==
+        new ServerCore("paper-1.21.4.jar", "https://fill-data.papermc.io/build/2", hash), "latest stable Paper download");
+    SchemaInstallation Panel(string id, char digest) => new(
+        new SchemaPluginMetadata(id, id, "1.0.0", "", "yaml", 2, [], "", "", null), new string(digest, 64), null, "test");
+    var chunky = Panel("rolithax.chunky", 'a');
+    var luck = Panel("rolithax.luckperms", 'b');
+    var other = Guid.NewGuid();
+    var index = Path.Combine(directory.FullName, "library.json");
+    File.WriteAllText(index, JsonSerializer.Serialize(new
+    {
+        installations = new[] { chunky, luck },
+        bindings = new[] { new { connectionId = saved.Id, serverId = "1", pluginId = luck.Metadata.Id,
+            digest = luck.Digest, grants = new[] { "info" } } },
+    }, JsonSerializerOptions.Web));
+    var library = new SchemaLibrary(directory.FullName);
+    Check(library.Binding(saved.Id, "1")?.Installation.Digest == luck.Digest, "legacy active panel");
+    library.Bind(saved.Id, "2", luck, ["group-info"]);
+    library.Bind(other, "1", chunky, ["progress"]);
+    library.Bind(saved.Id, "1", chunky, ["selection", "selection"]);
+    library = new SchemaLibrary(directory.FullName);
+    Check(library.Binding(saved.Id, "1")?.Binding.Grants is ["selection"], "remember last panel across restart");
+    Check(library.Binding(saved.Id, "1", luck.Metadata.Id)?.Binding.Grants is ["info"], "retain previous panel grants");
+    library.SelectBuiltIn(saved.Id, "1");
+    library = new SchemaLibrary(directory.FullName);
+    Check(library.Binding(saved.Id, "1") is null, "built-in remains active after reopening");
+    Check(library.Binding(saved.Id, "1", chunky.Metadata.Id)?.Binding.Grants is ["selection"], "switch to built-in keeps grants");
+    Check(library.Binding(saved.Id, "2")?.Binding.Grants is ["group-info"] &&
+        library.Binding(other, "1")?.Binding.Grants is ["progress"], "grants isolated by connection and instance");
+    library.Bind(saved.Id, "1", luck, []);
+    Check(library.Binding(saved.Id, "1")?.Binding.Grants is [], "read-only mode revokes previous grants");
+    library.Uninstall(luck);
+    Check(library.Binding(saved.Id, "1") is null && library.Binding(saved.Id, "2", luck.Metadata.Id) is null,
+        "uninstall forgets active and inactive grants");
+    Check(library.Binding(saved.Id, "1", chunky.Metadata.Id)?.Binding.Grants is ["selection"], "uninstall keeps unrelated grants");
+    try
+    {
+        library.Bind(saved.Id, "1", chunky with { Digest = new string('c', 64) }, ["start"]);
+        throw new InvalidOperationException("changed package reused grants");
+    }
+    catch (InvalidDataException) { passed++; }
+    Console.WriteLine($"Windows update, connection, server and Schema checks passed: {passed}");
 }
 finally
 {

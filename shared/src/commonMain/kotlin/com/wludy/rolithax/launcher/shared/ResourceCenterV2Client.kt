@@ -4,21 +4,21 @@ import com.wludy.rolithax.launcher.data.resources.ResourceCartEntry
 import com.wludy.rolithax.launcher.data.resources.ResourceCatalog
 import com.wludy.rolithax.launcher.data.resources.ResourceFilter
 import com.wludy.rolithax.launcher.data.resources.ResourceProject
+import com.wludy.rolithax.launcher.data.resources.ResourceResults
+import com.wludy.rolithax.launcher.data.resources.mergeKey
+import com.wludy.rolithax.launcher.data.resources.mergeResourcePages
 import com.wludy.rolithax.launcher.data.resources.ResourceResolution
 import com.wludy.rolithax.launcher.data.resources.ResourceResolver
 import com.wludy.rolithax.launcher.data.resources.ResourceVersion
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 
 /**
  * 资源中心 v2 的共享 KMP 客户端（Desktop / Windows 复用）。
  *
  * - [search]：Modrinth 官方 v3 → MCIM v2 镜像回退；CurseForge 走 MSLAPI 公共令牌 +
- *   MCIM 镜像 → 官方回退；`all` 并行取两来源首批窗口（30）后按 slug/规范化名称去重并交替合并。
+ *   MCIM 镜像 → 官方回退。[searchPage] 按来源独立翻页，去重后交替合并。
  *   `mcim`（MCIM 国内镜像）只走国内镜像接口：Modrinth v2 镜像（mod/plugin/modpack/datapack）+
  *   CurseForge v1 镜像（仅 mod，沿用 MSLAPI 公共令牌），不访问官方 API、不回退官方搜索；结果仍按
  *   `modrinth`/`curseforge` 归源，详情、版本、解析与安装复用既有 canonical 链路。
@@ -75,59 +75,53 @@ class ResourceCenterV2Client(
         limit: Int = 30,
         serverOnly: Boolean = false,
     ): List<ResourceProject> {
-        val normalizedType = type.trim().lowercase()
-        require(normalizedType in SUPPORTED_RESOURCE_TYPES) { "不支持的资源类型：$type" }
-        val normalizedProvider = providerId.trim().lowercase().ifEmpty { ALL_PROVIDERS_ID }
-        require(normalizedProvider in SUPPORTED_PROVIDER_IDS) { "不支持的资源来源：$providerId" }
         if (limit <= 0) return emptyList()
-        val window = maxOf(limit.coerceAtMost(MAX_SEARCH_LIMIT), AGGREGATE_PER_PROVIDER_LIMIT).coerceAtMost(MAX_SEARCH_LIMIT)
-        val predicate: (ResourceProject) -> Boolean = { project ->
-            // CF 项目级 serverCompatible 仅来自 latestFiles 近似值；不能据此在搜索阶段隐藏项目，
-            // 最终由解析器按文件级 Client/Server 标签判断并回溯。
-            val serverAllowed = !serverOnly || project.serverCompatible ||
-                project.providerId.equals(CURSEFORGE_PROVIDER_ID, ignoreCase = true)
-            matchesResourceSearchFilter(project, normalizedType, gameVersion, loader) &&
-                serverAllowed
+        val window = limit.coerceIn(AGGREGATE_PER_PROVIDER_LIMIT, MAX_SEARCH_LIMIT)
+        return searchPage(query, type, gameVersion, loader, providerId, window, serverOnly)
+            .projects.take(limit.coerceAtMost(MAX_SEARCH_LIMIT))
+    }
+
+    suspend fun searchPage(
+        query: String,
+        type: String,
+        gameVersion: String = "",
+        loader: String = "",
+        providerId: String = PROVIDER_ALL,
+        limit: Int = 30,
+        serverOnly: Boolean = false,
+        offsets: Map<String, Int>? = null,
+    ): ResourceResults {
+        val kind = type.trim().lowercase()
+        val provider = providerId.trim().lowercase().ifEmpty { PROVIDER_ALL }
+        require(kind in SUPPORTED_RESOURCE_TYPES) { "不支持的资源类型：$type" }
+        require(provider in SUPPORTED_PROVIDER_IDS) { "不支持的资源来源：$providerId" }
+        require(limit in 1..MAX_SEARCH_LIMIT)
+        val mirror = provider == PROVIDER_MCIM
+        val sources = buildList {
+            if (provider != PROVIDER_CURSEFORGE) add(PROVIDER_MODRINTH)
+            if (provider != PROVIDER_MODRINTH && kind == "mod") add(PROVIDER_CURSEFORGE)
         }
-        return when (normalizedProvider) {
-            MODRINTH_PROVIDER_ID -> {
-                val projects = modrinth.search(normalizedType, query, gameVersion, loader, window)
-                    .filter(predicate)
-                    .distinctBy(::projectDedupeKey)
-                translateModrinth(projects).take(limit)
-            }
-            CURSEFORGE_PROVIDER_ID -> {
-                if (normalizedType != "mod") return emptyList()
-                val projects = curseForge.search(query, gameVersion, loader, window)
-                    .filter(predicate)
-                    .distinctBy(::projectDedupeKey)
-                translateCurseForge(projects).take(limit)
-            }
-            MCIM_PROVIDER_ID -> {
-                val sources = buildList {
-                    add(
-                        SearchSource(MODRINTH_PROVIDER_ID, "Modrinth") {
-                            modrinth.searchMirror(normalizedType, query, gameVersion, loader, window)
-                        },
-                    )
-                    // CurseForge 镜像仅支持 mod；plugin/modpack/datapack 只查 Modrinth v2 镜像。
-                    if (normalizedType == "mod") {
-                        add(
-                            SearchSource(CURSEFORGE_PROVIDER_ID, "CurseForge") {
-                                curseForge.searchMirror(query, gameVersion, loader, window)
-                            },
-                        )
-                    }
+        return mergeResourcePages(sources, offsets, { all, detail, cause ->
+            if (provider == PROVIDER_MODRINTH || provider == PROVIDER_CURSEFORGE) cause
+            else {
+                val label = when {
+                    mirror && all -> "MCIM 国内镜像不可用"
+                    mirror -> "部分 MCIM 国内镜像来源不可用，无法确认是否没有匹配资源"
+                    all -> "所有资源来源均不可用"
+                    else -> "部分资源来源不可用，无法确认是否没有匹配资源"
                 }
-                aggregateSearch(
-                    sources = sources,
-                    limit = limit,
-                    predicate = predicate,
-                    allFailedPrefix = "MCIM 国内镜像不可用",
-                    partialFailedPrefix = "部分 MCIM 国内镜像来源不可用，无法确认是否没有匹配资源",
-                )
+                ResourceClientException("${label}：$detail", cause)
             }
-            else -> searchAll(normalizedType, query, gameVersion, loader, window, limit, predicate)
+        }) { source, offset ->
+            val batch = when (source) {
+                PROVIDER_MODRINTH -> modrinth.search(kind, query, gameVersion, loader, limit, offset, mirror)
+                else -> curseForge.search(query, gameVersion, loader, limit, offset, mirror)
+            }
+            val matches = batch.projects.filter { project ->
+                (!serverOnly || project.serverCompatible || source == PROVIDER_CURSEFORGE) &&
+                    matchesResourceSearchFilter(project, kind, gameVersion, loader)
+            }.distinctBy(ResourceProject::mergeKey)
+            batch.copy(projects = if (source == PROVIDER_MODRINTH) translateModrinth(matches) else translateCurseForge(matches))
         }
     }
 
@@ -196,93 +190,6 @@ class ResourceCenterV2Client(
             else -> throw ResourceClientException("不支持的资源来源：$providerId")
         }
 
-    private suspend fun searchAll(
-        type: String,
-        query: String,
-        gameVersion: String,
-        loader: String,
-        window: Int,
-        limit: Int,
-        predicate: (ResourceProject) -> Boolean,
-    ): List<ResourceProject> {
-        val sources = buildList {
-            add(
-                SearchSource(MODRINTH_PROVIDER_ID, "Modrinth") {
-                    modrinth.search(type, query, gameVersion, loader, window)
-                },
-            )
-            if (type == "mod") {
-                add(
-                    SearchSource(CURSEFORGE_PROVIDER_ID, "CurseForge") {
-                        curseForge.search(query, gameVersion, loader, window)
-                    },
-                )
-            }
-        }
-        return aggregateSearch(
-            sources = sources,
-            limit = limit,
-            predicate = predicate,
-            allFailedPrefix = "所有资源来源均不可用",
-            partialFailedPrefix = "部分资源来源不可用，无法确认是否没有匹配资源",
-        )
-    }
-
-    /**
-     * 并行拉取各来源首批窗口，按 slug/规范化名称去重后交替合并。
-     * 仅当成功来源没有任何命中且存在失败来源时抛错，避免把来源故障误报成“没有匹配资源”。
-     */
-    private suspend fun aggregateSearch(
-        sources: List<SearchSource>,
-        limit: Int,
-        predicate: (ResourceProject) -> Boolean,
-        allFailedPrefix: String,
-        partialFailedPrefix: String,
-    ): List<ResourceProject> {
-        val outcomes = coroutineScope {
-            sources.map { source ->
-                async {
-                    try {
-                        val projects = source.fetch().filter(predicate).distinctBy(::projectDedupeKey)
-                        SearchOutcome(source.provider, source.label, projects, null)
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (error: Throwable) {
-                        SearchOutcome(source.provider, source.label, emptyList(), error)
-                    }
-                }
-            }.awaitAll()
-        }
-        val failed = outcomes.filter { it.error != null }
-        if (outcomes.all { it.projects.isEmpty() } && failed.isNotEmpty()) {
-            val detail = failed.joinToString("；") { outcome ->
-                val label = outcome.label.ifBlank { outcome.provider }
-                "$label：${outcome.error?.message?.takeIf(String::isNotBlank) ?: "请求失败"}"
-            }
-            if (failed.size == outcomes.size) {
-                throw ResourceClientException("$allFailedPrefix：$detail", failed.first().error)
-            }
-            // 一个来源失败、另一个成功但为空：不能把来源故障误报成“没有匹配资源”。
-            throw ResourceClientException("$partialFailedPrefix：$detail", failed.first().error)
-        }
-        val translated = outcomes.map { outcome ->
-            when (outcome.provider) {
-                MODRINTH_PROVIDER_ID -> translateModrinth(outcome.projects)
-                else -> translateCurseForge(outcome.projects)
-            }
-        }
-        val merged = mutableListOf<ResourceProject>()
-        val seen = mutableSetOf<String>()
-        val maxSize = translated.maxOfOrNull { it.size } ?: 0
-        for (index in 0 until maxSize) {
-            for (projects in translated) {
-                val project = projects.getOrNull(index) ?: continue
-                if (seen.add(projectDedupeKey(project))) merged += project
-            }
-        }
-        return merged.take(limit)
-    }
-
     private suspend fun translateModrinth(projects: List<ResourceProject>): List<ResourceProject> {
         if (projects.isEmpty()) return projects
         val ids = projects.map { it.id }.filter { it.isNotBlank() }.distinct()
@@ -337,19 +244,6 @@ class ResourceCenterV2Client(
         )
     }
 }
-
-private class SearchSource(
-    val provider: String,
-    val label: String,
-    val fetch: suspend () -> List<ResourceProject>,
-)
-
-private data class SearchOutcome(
-    val provider: String,
-    val label: String,
-    val projects: List<ResourceProject>,
-    val error: Throwable?,
-)
 
 private class RemoteResourceCatalog(private val client: ResourceCenterV2Client) : ResourceCatalog {
     override suspend fun project(providerId: String, projectId: String): ResourceProject? =

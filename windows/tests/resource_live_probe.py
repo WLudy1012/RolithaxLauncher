@@ -44,7 +44,40 @@ def call(operation, **args):
     return reply["data"]
 
 
+def probe_paging(provider):
+    offsets = None
+    ids = set()
+    keys = set()
+    sources = set()
+    for number in range(1, 4):
+        page = call("resourceSearchPage", query="", type="mod", providerId=provider,
+                    serverOnly=True, offsets=offsets)
+        previous = len(ids)
+        projects = page["projects"]
+        assert len({p["mergeKey"] for p in projects}) == len(projects)
+        for project in projects:
+            identity = project["providerId"], project["id"]
+            if identity not in ids and project["mergeKey"] not in keys:
+                ids.add(identity)
+                keys.add(project["mergeKey"])
+                sources.add(identity[0])
+        assert len(ids) > previous, (provider, number, page["unavailable"])
+        next_offsets = page["nextOffsets"]
+        for source, offset in next_offsets.items():
+            assert offsets is None or source in offsets
+            before = (offsets or {}).get(source, 0)
+            assert offset == before if source in page["unavailable"] else offset > before
+        print(provider, number, "unique", len(ids), "next", next_offsets, "retry", page["unavailable"], flush=True)
+        assert next_offsets, "Unexpected end of unfiltered mod search"
+        offsets = next_offsets
+    assert len(ids) > 22 and sources == {"modrinth", "curseforge"}, (len(ids), sources)
+
+
 try:
+    if "--paging-only" in sys.argv:
+        for source in ("all", "mcim"):
+            probe_paging(source)
+        sys.exit(0)
     projects = call("resourceSearch", query="lithium", type="mod", gameVersion="1.21.1", loader="fabric", providerId="modrinth")
     print("search count", len(projects))
     if projects:

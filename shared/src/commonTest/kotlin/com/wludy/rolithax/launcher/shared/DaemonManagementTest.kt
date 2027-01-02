@@ -79,6 +79,21 @@ class DaemonManagementTest {
     }
 
     @Test
+    fun acceptsNumericCreationIdsButRejectsMalformedIds() = runTest {
+        var id = "4294967295"
+        val http = HttpClient(MockEngine { respond("""{"code":200,"data":{"serverId":$id}}""") })
+        val client = DaemonClient("https://daemon.example", "test-key", http)
+        val request = DaemonCreateRequest("world", "paper.jar", 512, 2048)
+        try {
+            assertEquals(id, client.createInstance(request))
+            for (invalid in listOf("null", "false", "0", "-1", "{}", "[]", "\"\"")) {
+                id = invalid
+                assertFailsWith<DaemonException> { client.createInstance(request) }
+            }
+        } finally { client.close(); http.close() }
+    }
+
+    @Test
     fun remoteCoreWithoutCompleteSha256IsRejectedBeforeRequest() = runTest {
         val http = HttpClient(MockEngine { error("Unexpected request") })
         val client = DaemonClient("https://daemon.example", "test-key", http)

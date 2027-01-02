@@ -4,7 +4,10 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.longOrNull
 
 @Serializable
 data class DaemonUser(
@@ -110,9 +113,6 @@ data class DaemonCreateRequest(
 data class DaemonCoreMirror(val url: String, val sha256: String? = null)
 
 @Serializable
-private data class DaemonCreateResponse(val serverId: String = "")
-
-@Serializable
 data class DaemonPluginsMods(
     val totalCount: Int = 0,
     val activeCount: Int = 0,
@@ -133,7 +133,8 @@ suspend fun DaemonClient.createInstance(request: DaemonCreateRequest): String {
     require(request.packageUrl.isNullOrBlank() || validHash(request.packageSha256)) { "下载安装包需要完整 SHA-256" }
     require(request.coreMirrors.all { validHash(it.sha256 ?: request.coreSha256) }) { "镜像需要完整 SHA-256" }
     val data = post("api/instance/createServer", json.encodeToString(request)) ?: throw DaemonException("Daemon 未返回创建任务")
-    return json.decodeFromJsonElement<DaemonCreateResponse>(data).serverId.takeIf { it.isNotBlank() }
+    val id = (data as? JsonObject)?.get("serverId") as? JsonPrimitive
+    return id?.takeIf { it.isString || (it.longOrNull ?: 0) > 0 }?.contentOrNull?.takeIf { it.isNotBlank() }
         ?: throw DaemonException("Daemon 未返回创建任务 ID")
 }
 

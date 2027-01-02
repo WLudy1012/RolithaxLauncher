@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
@@ -57,7 +58,7 @@ public sealed partial class MainWindow
                 if (info.Authors.Length > 0) details.Children.Add(Secondary(string.Join("、", info.Authors) + " · " + info.License));
                 if (plugin.Source is { } source) details.Children.Add(Secondary(source));
                 AddSchemaHomepage(details, info.Homepage);
-                var icon = PluginIcon();
+                var icon = PluginIcon(info.Name);
                 if (viewLifetime is { } lifetime)
                     _ = LoadInstalledIconAsync(plugin, icon, lifetime.Token);
                 var remove = Button("卸载", () => RunAsync(async () =>
@@ -136,7 +137,7 @@ public sealed partial class MainWindow
                 var title = CompactStack(Text(repository.Name, "SubtitleTextBlockStyle"), Secondary(repository.Description));
                 if (repository.Authors is { Length: > 0 } authors) title.Children.Add(Secondary(string.Join("、", authors)));
                 AddSchemaHomepage(title, repository.Homepage);
-                var repoIcon = PluginIcon();
+                var repoIcon = PluginIcon(repository.Name);
                 if (repository.Icon is { } icon) _ = LoadIndexIconAsync(repository, icon, repoIcon, cancellationToken);
                 list.Children.Add(IconAndDetails(repoIcon, title));
                 list.Children.Add(SchemaDivider());
@@ -151,7 +152,7 @@ public sealed partial class MainWindow
                         details.Children.Add(Secondary(string.Join("、", pluginAuthors) + " · " + plugin.License));
                     if (plugin.Compatibility.Length > 0) details.Children.Add(Secondary(plugin.Compatibility));
                     AddSchemaHomepage(details, plugin.Homepage);
-                    var pluginIcon = PluginIcon();
+                    var pluginIcon = PluginIcon(plugin.Name);
                     if (plugin.Icon is { } definition) _ = LoadIndexIconAsync(repository, definition, pluginIcon, cancellationToken);
                     var current = installed.GetValueOrDefault(plugin.Id);
                     var sameVersion = current is not null && current.Metadata.Version == plugin.Version && current.Source == repository.Url &&
@@ -273,10 +274,19 @@ public sealed partial class MainWindow
         message.IsOpen = true;
     }
 
-    private static Grid PluginIcon()
+    private static Grid PluginIcon(string name)
     {
         var box = new Grid { Width = 42, Height = 42, VerticalAlignment = VerticalAlignment.Top };
-        box.Children.Add(new SymbolIcon(Symbol.Library));
+        var word = name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "?";
+        var initials = new string(word.Where(char.IsAsciiLetterUpper).Take(2).ToArray());
+        var text = new StringInfo(word);
+        var label = initials.Length == 2 ? initials : text.SubstringByTextElements(0, Math.Min(2, text.LengthInTextElements));
+        box.Children.Add(new Border
+        {
+            Style = Resource<Style>("RolithaxWorkspaceSurfaceStyle"),
+            Padding = new Thickness(3),
+            Child = new Viewbox { Child = Text(label, "SchemaPrimaryTextStyle") },
+        });
         return box;
     }
 

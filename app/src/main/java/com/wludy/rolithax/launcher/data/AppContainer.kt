@@ -41,7 +41,10 @@ class AppContainer(context: Context) {
 
     val resourceDatabase by lazy {
         Room.databaseBuilder(appContext, ResourceDatabase::class.java, "rolithax-resources.db")
-            .addMigrations(ResourceDatabase.MIGRATION_1_2, ResourceDatabase.MIGRATION_2_3, ResourceDatabase.MIGRATION_3_4)
+            .addMigrations(
+                ResourceDatabase.MIGRATION_1_2, ResourceDatabase.MIGRATION_2_3,
+                ResourceDatabase.MIGRATION_3_4, ResourceDatabase.MIGRATION_4_5,
+            )
             .build()
     }
 

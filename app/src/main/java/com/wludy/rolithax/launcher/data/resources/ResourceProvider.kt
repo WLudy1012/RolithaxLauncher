@@ -11,11 +11,16 @@ data class ResourceSearchPage(
     val resultCount: Int,
     val etag: String?,
     val notModified: Boolean = false,
+    val nextOffsets: Map<String, Int>? = null,
+    val unavailable: List<String> = emptyList(),
 )
 
 interface ResourceProvider {
     val id: String
     suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage
+    suspend fun searchPage(
+        filter: ResourceFilter, limit: Int, offset: Int, etag: String?, offsets: Map<String, Int>?,
+    ): ResourceSearchPage = search(filter, limit, offset, etag)
     suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion>
     suspend fun project(projectId: String): ResourceProject?
     /** 可选类型上下文（mod/plugin/...）；多类型项目详情解析时优先采用。 */
@@ -76,7 +81,7 @@ internal class ModrinthResourceProvider(
         }
         return ResourceSearchPage(
             projects = projects,
-            totalHits = body.get("total_hits")?.asInt ?: 0,
+            totalHits = searchTotal(body.get("total_hits")?.asInt, offset, hits.size(), limit),
             resultCount = hits.size(),
             etag = response.headers()["ETag"],
         )

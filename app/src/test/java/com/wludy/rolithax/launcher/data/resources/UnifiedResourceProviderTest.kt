@@ -7,6 +7,47 @@ import org.junit.Test
 
 class UnifiedResourceProviderTest {
     @Test
+    fun filteredFirstPageWith22ResultsContinuesFromRawOffset(): Unit = runBlocking {
+        val source = FakeProvider("modrinth", (0 until 68).map { n ->
+            project("p$n", "Plugin $n", "p$n", "modrinth", type = "plugin").copy(serverCompatible = n !in 22..29)
+        })
+        val provider = UnifiedResourceProvider(listOf(source))
+        val filter = ResourceFilter("plugin", serverOnly = true, providerId = "all")
+        val first = provider.search(filter, 20, 0, null)
+        assertEquals(22, first.projects.size)
+        assertEquals(mapOf("modrinth" to 30), first.nextOffsets)
+        val second = provider.searchPage(filter, 20, 22, null, first.nextOffsets)
+        assertEquals("p30", second.projects.first().id)
+        val last = provider.searchPage(filter, 20, 52, null, second.nextOffsets)
+        assertTrue(last.nextOffsets!!.isEmpty())
+        assertEquals(60, (first.projects + second.projects + last.projects).map { it.id }.distinct().size)
+    }
+
+    @Test
+    fun mirrorPagesKeepBothSourcesAndRetryOnlyUnfinishedOffsets(): Unit = runBlocking {
+        val mr = FakeProvider("modrinth", List(31) { project("m$it", "M$it", "m$it", "modrinth") })
+        val cf = FakeProvider("curseforge", List(62) { project("$it", "C$it", if (it == 32) "m0" else "c$it", "curseforge") })
+        val provider = McimResourceProvider(mr, cf)
+        val filter = ResourceFilter("mod", providerId = MCIM_PROVIDER_ID)
+        val first = provider.search(filter, 20, 0, null)
+        assertEquals(60, first.projects.size)
+        cf.failure = IllegalStateException("offline")
+        val second = provider.searchPage(filter, 20, 60, null, first.nextOffsets)
+        assertEquals(listOf("m30"), second.projects.map { it.id })
+        assertEquals(mapOf("curseforge" to 30), second.nextOffsets)
+        assertTrue(runCatching { provider.searchPage(filter, 20, 61, null, second.nextOffsets) }.isFailure)
+        cf.failure = null
+        val third = provider.searchPage(filter, 20, 61, null, second.nextOffsets)
+        val last = provider.searchPage(filter, 20, 91, null, third.nextOffsets)
+        val seen = ResourceIndex()
+        val results = listOf(first, second, third, last).flatMap { it.projects }.filter(seen::add)
+        assertEquals(92, results.size)
+        assertEquals(listOf(0, 30), mr.offsets)
+        assertEquals(listOf(0, 30, 30, 30, 60), cf.offsets)
+        assertTrue(last.nextOffsets!!.isEmpty())
+    }
+
+    @Test
     fun mergesProvidersInterleavesAndDeduplicatesBySlug(): Unit = runBlocking {
         val modrinth = FakeProvider(
             "modrinth",
@@ -199,14 +240,17 @@ class UnifiedResourceProviderTest {
     ) : ResourceProvider {
         var calls = 0
         var lastLimit = -1
+        val offsets = mutableListOf<Int>()
         var lastFilter: ResourceFilter? = null
         var failure: Throwable? = null
         override suspend fun search(filter: ResourceFilter, limit: Int, offset: Int, etag: String?): ResourceSearchPage {
             calls++
+            offsets += offset
             lastLimit = limit
             lastFilter = filter
             failure?.let { throw it }
-            return ResourceSearchPage(items, items.size, items.size, null)
+            val page = items.drop(offset).take(limit)
+            return ResourceSearchPage(page, items.size, page.size, null)
         }
 
         override suspend fun versions(projectId: String, filter: ResourceFilter): List<ResourceVersion> = emptyList()

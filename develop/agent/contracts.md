@@ -17,7 +17,8 @@ Daemon 接口使用统一响应包装：
 - 状态：`GET /api/status`
 - 实例：`GET /api/instance/list`、`GET /api/instance/info?id=...`
 - 实例动作：`POST /api/instance/action`
-- 创建与取消：`POST /api/instance/createServer`、`POST /api/instance/cancelCreation`
+- 创建与取消使用 `POST /api/instance/createServer` 和 `POST /api/instance/cancelCreation`。MSLX 1.7.8 的 `data.serverId` 是正整数，旧环境也可能返回字符串。共享核心统一转换为非空字符串，供创建进度 Hub 的 `TrackServer` 使用。提交后无法读取任务 ID 时，应先刷新实例列表再考虑重试。
+- Windows 在启动 MSLX 实例前先打开控制台，接收 `RequireEULA` 后显示阅读入口。只有用户在对话框中明确同意，才向该实例发送 `agreeEula?true`。MSLX 1.7.8 只写入协议文件。收到成功响应后重新读取实例状态，若仍是原连接、原实例且状态为已停止，再发送 `start`。普通启动、创建和安装资源均不代签协议。
 - 删除：`POST /api/instance/delete`，删除参数放在 JSON 请求体中
 - 文件：`/api/files/instance/...`、`/api/files/upload/...`
 - Java：`GET /api/java/list`

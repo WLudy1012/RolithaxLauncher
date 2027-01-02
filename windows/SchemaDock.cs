@@ -39,7 +39,6 @@ public sealed partial class MainWindow
         var lifetime = new CancellationTokenSource();
         var settle = DispatcherQueue.CreateTimer();
         settle.IsRepeating = false;
-        settle.Interval = TimeSpan.FromMilliseconds(350);
         dock.Unloaded += (_, _) =>
         {
             if (lifetime.IsCancellationRequested) return;
@@ -61,7 +60,7 @@ public sealed partial class MainWindow
         {
             var choice = choices[index];
             var name = choice?.Metadata.Name ?? "内置面板";
-            var icon = PluginIcon();
+            var icon = PluginIcon(name);
             if (choice is null)
             {
                 icon.Children.Clear();
@@ -78,13 +77,7 @@ public sealed partial class MainWindow
             var button = new Button { Content = content, Width = 80, MinHeight = 44,
                 Padding = new Thickness(3, 5, 3, 5), HorizontalAlignment = HorizontalAlignment.Center };
             int target = index;
-            button.Click += async (_, _) =>
-            {
-                settle.Stop();
-                wheelPosition = target;
-                await Select(target);
-                if (dock.IsLoaded) ReturnToActive();
-            };
+            button.Click += (_, _) => Schedule(target, 65);
             AutomationProperties.SetName(button, name);
             ToolTipService.SetToolTip(button, name);
             AutomationProperties.SetHelpText(button, "点击或按回车打开面板，滚轮切换插件");
@@ -131,16 +124,20 @@ public sealed partial class MainWindow
             if (wheelPosition != selected && dock.IsLoaded) await Select(wheelPosition);
             if (dock.IsLoaded) ReturnToActive();
         };
-        void Browse(int steps)
+        void Schedule(int next, int delayMs)
         {
-            if (busy || steps == 0) return;
-            var next = Math.Clamp(wheelPosition + steps, 0, choices.Length - 1);
-            if (next == wheelPosition) return;
+            if (busy || !dock.IsLoaded) return;
             settle.Stop();
             wheelPosition = next;
             ShowPosition(next);
             buttons[next].StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.5 });
+            settle.Interval = TimeSpan.FromMilliseconds(delayMs);
             if (next != selected) settle.Start();
+        }
+        void Browse(int steps)
+        {
+            var next = Math.Clamp(wheelPosition + steps, 0, choices.Length - 1);
+            if (next != wheelPosition) Schedule(next, 350);
         }
         var wheelDelta = 0;
         dock.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, args) =>

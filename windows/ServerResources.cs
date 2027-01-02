@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Rolithax.Windows;
 
@@ -28,7 +29,11 @@ public sealed partial class MainWindow
     {
         public ResourceQuery? Search { get; set; }
         public ResourceQuery? ResultsQuery { get; set; }
+        public JsonElement? NextOffsets { get; set; }
+        public string[] Unavailable { get; set; } = [];
         public bool Searched { get; set; }
+        public bool ShowCart { get; set; }
+        public double SearchOffset { get; set; }
         public JsonElement[] Projects { get; set; } = [];
         public JsonElement? Detail { get; set; }
         public bool DetailLoading { get; set; }
@@ -55,9 +60,8 @@ public sealed partial class MainWindow
             node.Resources[server.Id] = state = new ResourceState();
         if (state.Search is null)
         {
-            var loader = ParseResourceLoader(server.Core);
-            state.Search = new ResourceQuery("", ResourceLoaderIsMod(loader) || loader.Length == 0 || loader == "vanilla" ? "mod" : "plugin",
-                ParseResourceGameVersion(server.Core), loader, "all");
+            var target = ResourceTarget.FromCore(server.Core);
+            state.Search = new ResourceQuery("", target.Type, target.GameVersion, target.Loader, "all");
         }
         var taskPanel = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         resourceTaskView = task =>
@@ -85,35 +89,112 @@ public sealed partial class MainWindow
                 await UpdateResourceTaskAsync(node, server, state, id);
             }));
             cancel.IsEnabled = !ResourceState.Finished(task);
-            var detail = Stack(Text(status, "BodyStrongTextBlockStyle"), Secondary(task.Field("message").StringValue()),
-                new ProgressBar { Minimum = 0, Maximum = 100, Value = Math.Clamp(task.Field("progress").LongValue(), 0, 100) },
-                Actions(Button("刷新进度", () => RunAsync(() => UpdateResourceTaskAsync(node, server, state, id))), cancel));
+            var detail = Stack(Text(status, "BodyStrongTextBlockStyle"), Secondary(task.Field("message").StringValue()));
+            if (!ResourceState.Finished(task))
+            {
+                detail.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = Math.Clamp(task.Field("progress").LongValue(), 0, 100) });
+                detail.Children.Add(Actions(Button("刷新进度", () => RunAsync(() => UpdateResourceTaskAsync(node, server, state, id))), cancel));
+            }
             if (files.Length > 0)
                 detail.Children.Add(Secondary("已安装文件  " + string.Join("、", files.Select(file => file.StringValue()))));
+            if (task.Field("status").StringValue() == "completed")
+            {
+                detail.Children.Add(Secondary("启动或重启服务器后，打开控制台检查插件加载日志。"));
+                detail.Children.Add(Actions(
+                    Button("前往概览", () => RunAsync(async () =>
+                    {
+                        await RefreshAsync(node);
+                        if (selectedServer is { } current && IsResourceViewActive(node, server))
+                            await ChangeTabAsync(node, current, "overview");
+                    })),
+                    Button("打开 Schema", () => RunAsync(() => ChangeTabAsync(node, server, "console-panel")))));
+            }
             taskPanel.Children.Add(Card(Section("安装任务", detail)));
         };
 
-        var elements = new List<UIElement>
+        if (workspaceBody is null) return;
+        var cart = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        void UpdateCart() => cart.Content = ResourceCartPanel(node, server, state);
+        UpdateCart();
+        UIElement browse;
+        if (state.Detail is not null)
+            browse = ResourceDetailCard(node, server, state);
+        else
         {
-            state.Detail is not null ? ResourceDetailCard(node, server, state) : ResourceSearchCard(node, server, state),
-            ResourceCartPanel(node, server, state),
-            taskPanel,
-        };
+            var results = ResourceResultsView(node, server, state);
+            var stale = Secondary("筛选条件已改变，请重新搜索。");
+            void RefreshFilters()
+            {
+                var changed = state.ResultsQuery is { } previous && state.Search != previous;
+                results.Visibility = changed ? Visibility.Collapsed : Visibility.Visible;
+                stale.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
+            }
+            RefreshFilters();
+            browse = Stack(ResourceSearchCard(node, server, state, UpdateCart, RefreshFilters), stale, results);
+        }
+        var main = new ScrollViewer { Content = browse, Padding = new Thickness(0, 0, 8, 8) };
         if (state.Detail is null)
-            elements.Add(ResourceResultsView(node, server, state));
-        SetWorkspace(elements.ToArray());
+        {
+            var offset = state.SearchOffset;
+            main.Loaded += (_, _) =>
+            {
+                if (offset > 0) main.ChangeView(null, offset, null, true);
+            };
+            main.ViewChanged += (_, _) =>
+            {
+                if (main.IsLoaded && main.ViewportHeight > 0) state.SearchOffset = main.VerticalOffset;
+            };
+        }
+        var side = new ScrollViewer { Content = Stack(taskPanel, cart), Padding = new Thickness(0, 0, 8, 8) };
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition());
+        layout.ColumnDefinitions.Add(new ColumnDefinition());
+        var sidebar = new ColumnDefinition();
+        layout.ColumnDefinitions.Add(sidebar);
+        var toggle = new SelectorBar();
+        var find = new SelectorBarItem { Text = state.Detail is null ? "查找资源" : "项目详情" };
+        var queue = new SelectorBarItem { Text = $"安装清单 ({state.Cart.Count})" };
+        toggle.Items.Add(find);
+        toggle.Items.Add(queue);
+        toggle.SelectedItem = state.ShowCart ? queue : find;
+        AutomationProperties.SetName(toggle, "资源中心");
+        Grid.SetRow(main, 1);
+        Grid.SetRow(side, 1);
+        layout.Children.Add(toggle);
+        layout.Children.Add(main);
+        layout.Children.Add(side);
+        void Arrange(double width)
+        {
+            var narrow = width < 880;
+            sidebar.Width = new GridLength(narrow ? 0 : 340);
+            layout.ColumnSpacing = narrow ? 0 : 16;
+            toggle.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetColumn(side, narrow ? 0 : 1);
+            main.Visibility = narrow && state.ShowCart ? Visibility.Collapsed : Visibility.Visible;
+            side.Visibility = narrow && !state.ShowCart ? Visibility.Collapsed : Visibility.Visible;
+        }
+        toggle.SelectionChanged += (_, _) =>
+        {
+            state.ShowCart = toggle.SelectedItem == queue;
+            Arrange(layout.ActualWidth);
+        };
+        Arrange(workspaceBody.ActualWidth);
+        layout.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        workspaceBody.Children.Clear();
+        workspaceBody.Children.Add(layout);
         resourceTaskView(state.Task);
     }
 
-    private UIElement ResourceSearchCard(Node node, Server server, ResourceState state)
+    private UIElement ResourceSearchCard(Node node, Server server, ResourceState state, Action updateCart, Action refreshFilters)
     {
         var criteria = state.Search ?? throw new InvalidOperationException("资源筛选状态缺失");
         var search = new TextBox
         {
-            Header = "搜索资源",
-            PlaceholderText = "项目名称或关键词（可留空浏览）",
+            PlaceholderText = "输入名称搜索，留空浏览兼容资源",
             Text = criteria.Query,
         };
+        AutomationProperties.SetName(search, "搜索资源");
         var type = Choices(["模组", "插件", "整合包", "数据包"], criteria.Type switch
         {
             "plugin" => "插件",
@@ -128,6 +209,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(provider, "资源来源");
         var version = new TextBox { Header = "Minecraft 版本", PlaceholderText = "例如 1.21.1", Text = criteria.GameVersion };
         var loader = new TextBox { Header = "加载器", PlaceholderText = "例如 paper、fabric", Text = criteria.Loader };
+        var filters = new Expander { HorizontalAlignment = HorizontalAlignment.Stretch };
         var warning = new InfoBar
         {
             Severity = InfoBarSeverity.Warning,
@@ -140,6 +222,7 @@ public sealed partial class MainWindow
             var versionText = version.Text.Trim();
             var loaderText = loader.Text.Trim();
             var needsLoader = type.SelectedIndex != 3;
+            filters.Header = $"{type.SelectedItem}  ·  {provider.SelectedItem}  ·  Minecraft {versionText}  {loaderText}";
             warning.Message = ResourceTargetWarningMessage(server, versionText, needsLoader ? loaderText : "datapack");
             warning.IsOpen = versionText.Length == 0 || (needsLoader && loaderText.Length == 0);
         }
@@ -151,7 +234,11 @@ public sealed partial class MainWindow
                 version.Text.Trim(),
                 loader.Text.Trim().ToLowerInvariant(),
                 ResourceProviderId(provider.SelectedIndex));
+            if (next == state.Search) return;
+            var targetChanged = next.GameVersion != state.Search?.GameVersion || next.Loader != state.Search?.Loader;
             UpdateResourceQuery(state, next);
+            if (targetChanged) updateCart();
+            refreshFilters();
             RefreshWarning();
         }
         search.TextChanged += (_, _) => Sync();
@@ -161,23 +248,33 @@ public sealed partial class MainWindow
         provider.SelectionChanged += (_, _) => Sync();
         RefreshWarning();
 
-        var form = Stack(search, AdaptivePair(Stack(type, provider), Stack(version, loader), 480, equalColumns: true));
+        var form = AdaptivePair(Stack(type, provider), Stack(version, loader), 390, equalColumns: true);
         var searchButton = Button("搜索资源", () => RunAsync(() => SearchResourcesAsync(node, server, state)), accent: true);
+        search.KeyDown += async (_, e) =>
+        {
+            if (e.Key != global::Windows.System.VirtualKey.Enter) return;
+            e.Handled = true;
+            Sync();
+            await RunAsync(() => SearchResourcesAsync(node, server, state));
+        };
         var restoreButton = Button("恢复实例目标", () =>
         {
-            var parsedVersion = ParseResourceGameVersion(server.Core);
-            var parsedLoader = ParseResourceLoader(server.Core);
+            var target = ResourceTarget.FromCore(server.Core);
             if (state.Search is { } current)
-                UpdateResourceQuery(state, current with { GameVersion = parsedVersion, Loader = parsedLoader });
+                UpdateResourceQuery(state, current with
+                {
+                    GameVersion = target.GameVersion, Loader = target.Loader, Type = target.Type,
+                    ProviderId = current.ProviderId == "curseforge" && target.Type != "mod" ? "all" : current.ProviderId,
+                });
             ShowResources(node, server);
-            var incomplete = parsedVersion.Length == 0 || (state.Search?.Type != "datapack" && parsedLoader.Length == 0);
+            var incomplete = target.GameVersion.Length == 0 || target.Loader.Length == 0;
             Notice(incomplete ? "实例目标识别不完整，请手动填写缺失的版本或加载器。" : "已恢复实例目标。",
                 incomplete ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
         });
-        return Card(Section("资源中心",
-            Secondary($"跨 Modrinth 与 CurseForge 搜索并安装到 {server.Name}。先查看详情加入安装清单，再自动解析兼容版本与必需依赖。"),
-            warning, form, Actions(searchButton, restoreButton),
-        Secondary("“全部来源”会并行查询 Modrinth 与 CurseForge；CurseForge 目前仅支持模组。“MCIM 国内镜像”只走国内镜像接口搜索（Modrinth 支持模组/插件/整合包/数据包，CurseForge 仅模组），结果仍按 Modrinth/CurseForge 归源并复用同一详情、解析与安装链路。目标版本与加载器默认从实例核心识别，也可手动修改。")));
+        filters.Content = Stack(form, restoreButton,
+            Secondary("插件、数据包和整合包来自 Modrinth。模组还可选 CurseForge。网络较慢时可切换到 MCIM 国内镜像。"));
+        filters.IsExpanded = warning.IsOpen;
+        return Card(Stack(AdaptivePair(search, searchButton, 320), filters, warning));
     }
 
     private UIElement ResourceResultsView(Node node, Server server, ResourceState state)
@@ -185,7 +282,7 @@ public sealed partial class MainWindow
         var root = new StackPanel { Spacing = 8 };
         if (!state.Searched)
         {
-            root.Children.Add(Card(Secondary("输入关键词或留空直接搜索，浏览 Modrinth 与 CurseForge 的服务端资源。点击“查看详情”可查看完整介绍并加入安装清单。")));
+            root.Children.Add(Secondary("按 Enter 搜索，留空可浏览兼容的服务端资源。"));
             return root;
         }
         var criteria = state.ResultsQuery ?? state.Search;
@@ -197,7 +294,9 @@ public sealed partial class MainWindow
                 $"来源：{ResourceProviderScopeLabel(criteria.ProviderId)}  ·  Minecraft {criteria.GameVersion}  ·  加载器 {criteria.Loader}"));
         }
         root.Children.Add(header);
-        if (state.Projects.Length == 0)
+        if (state.Unavailable.Length > 0)
+            root.Children.Add(Secondary($"{string.Join("、", state.Unavailable)} 暂时不可用，加载下一页时会重试。"));
+        if (state.Projects.Length == 0 && state.NextOffsets is null)
         {
             root.Children.Add(Card(Secondary("没有找到匹配资源。请尝试更换关键词或来源，并核对目标 Minecraft 版本和加载器。")));
             return root;
@@ -218,14 +317,47 @@ public sealed partial class MainWindow
                 meta.Add(string.Equals(providerId, "curseforge", StringComparison.OrdinalIgnoreCase)
                     ? "来源标记仅客户端（以文件标签为准）"
                     : "仅客户端 / 不支持服务端");
+            var description = Secondary(summary.Length > 0 ? summary : "暂无简介");
+            description.MaxLines = 2;
+            description.TextTrimming = TextTrimming.CharacterEllipsis;
             var info = CompactStack(
                 Text(title, "BodyStrongTextBlockStyle"),
                 Secondary(string.Join("  ·  ", meta)),
-                Secondary(summary.Length > 0 ? summary : "暂无简介"));
+                description);
             var detailButton = Button("查看详情", () => RunAsync(() => OpenResourceDetailAsync(node, server, state, item)));
-            root.Children.Add(Card(AdaptivePair(info, detailButton, 480)));
+            var selected = state.Cart.Any(c => SameResource(c.ProviderId, c.ProjectId, providerId, item.Field("id").StringValue()));
+            var add = Button(selected ? "移出清单" : "加入清单", () => ToggleResourceCart(node, server, state, item), accent: !selected);
+            add.IsEnabled = !ResourceLocked(state);
+            AutomationProperties.SetName(add, $"{add.Content} {title}");
+            var projectInfo = IconAndDetails(ResourceProjectIcon(item), info);
+            root.Children.Add(Card(AdaptivePair(projectInfo, Actions(detailButton, add), 580)));
         }
+        if (state.NextOffsets is not null)
+        {
+            var more = Button(state.Projects.Length == 0 ? "继续扫描兼容资源" : "加载更多资源",
+                () => RunAsync(() => SearchResourcesAsync(node, server, state, append: true)));
+            more.HorizontalAlignment = HorizontalAlignment.Center;
+            root.Children.Add(more);
+        }
+        else root.Children.Add(Secondary($"已显示全部 {state.Projects.Length} 项资源。"));
         return root;
+    }
+
+    private static Grid ResourceProjectIcon(JsonElement project)
+    {
+        var icon = new Grid { Width = 44, Height = 44, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Top };
+        var fallback = new SymbolIcon(Symbol.Library);
+        icon.Children.Add(fallback);
+        if (Uri.TryCreate(project.Field("iconUrl").StringValue(), UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+            uri.Host is "cdn.modrinth.com" or "media.forgecdn.net" or "mediafilez.forgecdn.net")
+        {
+            var image = new Image();
+            image.ImageOpened += (_, _) => fallback.Visibility = Visibility.Collapsed;
+            icon.Children.Add(image);
+            image.Source = new BitmapImage { DecodePixelWidth = 96, UriSource = uri };
+        }
+        return icon;
     }
 
     private UIElement ResourceDetailCard(Node node, Server server, ResourceState state)
@@ -264,7 +396,7 @@ public sealed partial class MainWindow
         var versionText = criteria?.GameVersion ?? "";
         var loaderText = criteria?.Loader ?? "";
         var details = new StackPanel { Spacing = 8 };
-        details.Children.Add(header);
+        details.Children.Add(IconAndDetails(ResourceProjectIcon(item), header));
         details.Children.Add(Secondary(
             $"目标实例：{node.Connection.Name} / {server.Name}  ·  Minecraft {(versionText.Length > 0 ? versionText : "未填写")}  ·  加载器 {(loaderText.Length > 0 ? loaderText : "未填写")}"));
         if (loaders.Length > 0)
@@ -325,14 +457,16 @@ public sealed partial class MainWindow
         var version = criteria?.GameVersion ?? "";
         var loader = criteria?.Loader ?? "";
         var root = new StackPanel { Spacing = 8 };
-        root.Children.Add(Section("安装清单",
-            Secondary($"共 {state.Cart.Count} 项  ·  目标：Minecraft {(version.Length > 0 ? version : "未填写")}  ·  加载器 {(loader.Length > 0 ? loader : "未填写")}")));
+        root.Children.Add(Section($"安装清单 · {state.Cart.Count}",
+            Secondary($"{node.Connection.Name} / {server.Name}"),
+            Secondary($"Minecraft {(version.Length > 0 ? version : "未填写")}  ·  {(loader.Length > 0 ? loader : "未填写")}")));
         var needsLoader = state.Cart.Any(cartItem => cartItem.Type != "datapack");
         if (version.Length == 0 || (needsLoader && loader.Length == 0))
             root.Children.Add(ResourceTargetWarning(server, version, loader));
         if (state.Cart.Count == 0)
         {
-            root.Children.Add(Secondary("清单为空。进入资源详情并把资源加入安装清单，然后自动解析兼容版本与必需依赖。"));
+            root.Children.Add(Secondary("从搜索结果加入多个项目，一次解析版本和必需依赖。"));
+            return Card(root);
         }
         else
         {
@@ -354,15 +488,14 @@ public sealed partial class MainWindow
                     Notice($"已将“{title}”移出安装清单（剩余 {state.Cart.Count} 项）。");
                 });
                 remove.IsEnabled = !ResourceLocked(state);
-                root.Children.Add(AdaptivePair(info, remove, 480));
+                root.Children.Add(AdaptivePair(info, remove, 240));
             }
         }
 
         var resolveButton = Button("自动解析", () => RunAsync(() => ResolveResourceCartAsync(node, server, state)),
             accent: state.Resolution is null && state.ResolveError is null);
-        resolveButton.IsEnabled = !ResourceLocked(state);
+        resolveButton.IsEnabled = !ResourceLocked(state) && version.Length > 0 && (!needsLoader || loader.Length > 0);
         root.Children.Add(Actions(resolveButton));
-        root.Children.Add(Secondary("自动解析会按当前目标实例选择兼容版本、递归补齐必需依赖并检查冲突；出现阻断问题时不会提交安装，确认解析结果后再点击“确认安装”。"));
 
         if (state.Resolving)
         {
@@ -416,13 +549,10 @@ public sealed partial class MainWindow
                     var name = entry.Field("projectName").StringValue(entryProjectId);
                     var number = entry.Field("versionNumber").StringValue();
                     var versionName = entry.Field("versionName").StringValue();
-                    var versionLabel = number.Length > 0
-                        ? (versionName.Length > 0 && !string.Equals(number, versionName, StringComparison.Ordinal)
-                            ? $"{number}（{versionName}）"
-                            : number)
+                    var versionLabel = number.Length > 0 ? number
                         : versionName.Length > 0 ? versionName : entry.Field("versionId").StringValue();
                     var tags = $"{ResourceTypeLabel(entry.Field("type").StringValue())}  ·  {ResourceProviderLabel(entryProvider)}"
-                        + (isDependency ? "  ·  自动补齐的必需依赖" : "  ·  清单项目");
+                        + (isDependency ? "  ·  必需依赖" : "");
                     entryPanel.Children.Add(CompactStack(
                         Text($"{name}  —  {versionLabel}", "BodyStrongTextBlockStyle"),
                         Secondary(tags)));
@@ -430,13 +560,12 @@ public sealed partial class MainWindow
                 root.Children.Add(entryPanel);
                 if (dependencies > 0)
                     root.Children.Add(Secondary($"已自动补齐必需依赖 {dependencies} 项。"));
-                else
-                    root.Children.Add(Secondary("未额外补齐必需依赖。"));
             }
             else if (!blocked)
             {
                 root.Children.Add(Secondary("未解析出可安装的资源。请重新自动解析。"));
             }
+            var notices = new StackPanel { Spacing = 6 };
             if (issues.Length > 0)
             {
                 var issuePanel = new StackPanel { Spacing = 6 };
@@ -446,6 +575,11 @@ public sealed partial class MainWindow
                     var message = issue.Field("message").StringValue();
                     if (message.Length == 0)
                         continue;
+                    if (severity == "INFO")
+                    {
+                        notices.Children.Add(Secondary(message));
+                        continue;
+                    }
                     issuePanel.Children.Add(new InfoBar
                     {
                         Severity = severity switch
@@ -473,23 +607,25 @@ public sealed partial class MainWindow
             var confirmButton = Button("确认安装", () => RunAsync(() => ConfirmResolvedInstallAsync(node, server, state)), accent: true);
             confirmButton.IsEnabled = canInstall;
             root.Children.Add(Actions(confirmButton));
-            if (canInstall)
-                root.Children.Add(Secondary("确认后将按以上解析结果安装到目标实例，提交内容包含每个项目的来源与自动选择的版本。"));
+            if (notices.Children.Count > 0)
+                root.Children.Add(new Expander { Header = "解析详情", Content = notices, HorizontalAlignment = HorizontalAlignment.Stretch });
         }
         return Card(root);
     }
 
-    private async Task SearchResourcesAsync(Node node, Server server, ResourceState state)
+    private async Task SearchResourcesAsync(Node node, Server server, ResourceState state, bool append = false)
     {
         if (state.Search is not { } criteria)
             return;
+        if (append && (state.ResultsQuery != criteria || state.NextOffsets is null)) return;
         var needsLoader = criteria.Type != "datapack";
         if (criteria.GameVersion.Length == 0 || (needsLoader && criteria.Loader.Length == 0))
             throw new DaemonException("请先填写 Minecraft 版本和加载器，再搜索资源。");
         if (criteria.ProviderId == "curseforge" && criteria.Type != "mod")
             throw new DaemonException("CurseForge 仅提供模组搜索，请选择“全部来源”或“Modrinth”，或将类型切换为模组。");
-        var reply = await CallAsync(node, "resourceSearch", new
+        var reply = await CallAsync(node, "resourceSearchPage", new
         {
+            offsets = append ? state.NextOffsets : null,
             query = criteria.Query,
             type = criteria.Type,
             gameVersion = criteria.GameVersion,
@@ -497,9 +633,18 @@ public sealed partial class MainWindow
             providerId = criteria.ProviderId,
             serverOnly = true,
         });
-        state.Search = criteria;
+        if (criteria != state.Search) return;
+        var next = reply.Field("nextOffsets");
+        if (next.ValueKind != JsonValueKind.Object || reply.Field("projects").ValueKind != JsonValueKind.Array)
+            throw new DaemonException("资源分页响应无效，请重试。");
+        state.NextOffsets = next.EnumerateObject().Any() ? next : null;
+        state.Unavailable = reply.Field("unavailable").Items().Select(p => ResourceProviderLabel(p.StringValue())).ToArray();
         state.ResultsQuery = criteria;
-        state.Projects = reply.Items();
+        if (!append) state.SearchOffset = 0;
+        var projects = reply.Field("projects").Items();
+        state.Projects = append ? state.Projects.Concat(projects)
+            .DistinctBy(p => CartKey(p.Field("providerId").StringValue(), p.Field("id").StringValue()))
+            .DistinctBy(p => p.Field("mergeKey").StringValue()).ToArray() : projects;
         state.Searched = true;
         state.Detail = null;
         state.DetailError = null;
@@ -565,14 +710,14 @@ public sealed partial class MainWindow
             ShowResources(node, server);
     }
 
-    private void ToggleResourceCart(Node node, Server server, ResourceState state)
+    private void ToggleResourceCart(Node node, Server server, ResourceState state, JsonElement? result = null)
     {
         if (ResourceLocked(state))
         {
             Notice("请等待当前解析或安装任务完成后再修改安装清单。", InfoBarSeverity.Warning);
             return;
         }
-        if (state.Detail is not { } project)
+        if ((result ?? state.Detail) is not { } project)
             return;
         var projectId = project.Field("id").StringValue();
         var providerId = project.Field("providerId").StringValue("modrinth");
@@ -733,32 +878,35 @@ public sealed partial class MainWindow
                 Child = Stack(lines.Select(line => (UIElement)Text(line)).ToArray()),
             },
             Secondary("将按上述自动解析结果安装，包含自动补齐的必需依赖。Daemon 会校验下载文件。"));
-        if (!await ConfirmAsync("确认安装", confirmation, "安装"))
+        if (!await ConfirmAsync("确认安装", new ScrollViewer { MaxHeight = 440, Content = confirmation }, "安装"))
             return;
         state.Installing = true;
         if (IsResourceViewActive(node, server))
             ShowResources(node, server);
+        JsonElement submitted;
         try
         {
             state.TaskRevision++;
             state.NextPoll = 0;
-            state.Task = await CallAsync(node, "resourceInstallResolved", new
+            submitted = await CallAsync(node, "resourceInstallResolved", new
             {
                 id = server.Id,
                 gameVersion = version,
                 loader,
                 items,
             });
+            if (submitted.Field("id").StringValue().Length == 0)
+                throw new DaemonException("Daemon 没有返回安装任务 ID。请先检查实例文件，再决定是否重试。");
         }
-        finally
+        catch
         {
             state.Installing = false;
             if (IsResourceViewActive(node, server))
                 ShowResources(node, server);
+            throw;
         }
-        if (IsResourceViewActive(node, server))
-            resourceTaskView?.Invoke(state.Task);
-        Notice("资源安装任务已提交。");
+        state.Installing = false;
+        ApplyResourceTask(node, server, state, submitted, submittedNow: true);
     }
 
     private async Task UpdateResourceTaskAsync(Node node, Server server, ResourceState state, string taskId)
@@ -768,7 +916,12 @@ public sealed partial class MainWindow
         var task = await CallAsync(node, "resourceTask", new { taskId });
         if (revision != state.TaskRevision)
             return;
-        var previousFinished = ResourceState.Finished(state.Task);
+        ApplyResourceTask(node, server, state, task);
+    }
+
+    private void ApplyResourceTask(Node node, Server server, ResourceState state, JsonElement task, bool submittedNow = false)
+    {
+        var previousFinished = !submittedNow && ResourceState.Finished(state.Task);
         state.Task = task;
         var status = task.Field("status").StringValue();
         if (status == "completed" && (state.Cart.Count > 0 || state.Resolution is not null))
@@ -799,8 +952,13 @@ public sealed partial class MainWindow
             }
             return;
         }
-        if (IsResourceViewActive(node, server))
-            resourceTaskView?.Invoke(state.Task);
+        if (!IsResourceViewActive(node, server)) return;
+        if (submittedNow)
+        {
+            ShowResources(node, server);
+            Notice("资源安装任务已提交。");
+        }
+        else resourceTaskView?.Invoke(state.Task);
     }
 
     private Task PollResourcesAsync(Node node)
@@ -921,27 +1079,6 @@ public sealed partial class MainWindow
         Title = "目标信息不完整",
         Message = ResourceTargetWarningMessage(server, version, loader),
     };
-
-    private static string ParseResourceGameVersion(string core) =>
-        Regex.Match(core ?? "", @"1\.\d+(?:\.\d+)?|26\.\d+(?:\.\d+)?").Value;
-
-    private static string ParseResourceLoader(string core)
-    {
-        var text = (core ?? "").ToLowerInvariant();
-        foreach (var loader in new[]
-                 {
-                     "neoforge", "fabric", "quilt", "forge", "folia", "purpur", "paper",
-                     "spigot", "bukkit", "velocity", "waterfall", "bungeecord", "sponge", "vanilla",
-                 })
-        {
-            if (text.Contains(loader, StringComparison.Ordinal))
-                return loader;
-        }
-        return "";
-    }
-
-    private static bool ResourceLoaderIsMod(string loader) =>
-        loader is "fabric" or "forge" or "neoforge" or "quilt";
 
     private static string CleanResourceDescription(string? raw)
     {
